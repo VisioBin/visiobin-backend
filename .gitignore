@@ -1,3 +1,38 @@
 
 # Firebase secrets
 firebase-service-account.json
+
+# --- Rules inherited from the former monorepo root .gitignore ---
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Environment
+.env
+.env.local
+.env.production
+
+# Logs
+*.log
+
+# Go
+/bin/
+/vendor/
+/tmp/
+*.exe
+*.dll
+*.so
+*.dylib
+*.db
+*.sqlite
+
+# Firebase secrets
+firebase-service-account.json
