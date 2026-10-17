@@ -100,4 +100,4 @@ Backend menerima **dua format** field name dari IoT:
 
 ## Environment Variables
 
-Env dibaca dari `.env` di root repo ini (fallback: `../.env`, mis. dari [visiobin-infra](https://github.com/VisioBin/visiobin-infra)). Lihat [`.env.example`](../.env.example) untuk referensi.
+Env dibaca dari `.env` di root repo ini (fallback: `../visiobin-infra/.env` jika [visiobin-infra](https://github.com/VisioBin/visiobin-infra) di-clone bersebelahan). Lihat [`.env.example`](../.env.example) untuk referensi.
