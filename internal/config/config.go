@@ -21,7 +21,9 @@ type Config struct {
 }
 
 func Load() (*Config, error) {
-	_ = godotenv.Load("../.env", ".env")
+	// Repo-local .env first; ../.env supports the visiobin-infra sibling layout.
+	_ = godotenv.Load(".env")
+	_ = godotenv.Load("../.env")
 
 	port := requireEnv("PORT")
 	env := getEnv("ENV", "development")
