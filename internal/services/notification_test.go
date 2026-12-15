@@ -1,10 +1,33 @@
 package services
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
+
+func TestIsStaleFCMToken(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil error", nil, false},
+		{"unregistered token", fmt.Errorf("FCM send failed: messaging/registration-token-not-registered"), true},
+		{"sender id mismatch", fmt.Errorf("messaging/sender-id-mismatch"), true},
+		{"invalid argument token", fmt.Errorf("messaging/invalid-argument"), true},
+		{"quota exceeded is transient", fmt.Errorf("messaging/quota-exceeded"), false},
+		{"network error", fmt.Errorf("dial tcp: connection refused"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isStaleFCMToken(tt.err); got != tt.want {
+				t.Errorf("isStaleFCMToken(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
 
 func TestTruncateRunes(t *testing.T) {
 	// 150 two-byte runes: byte-slicing at 97 would split a rune and produce

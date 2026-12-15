@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 
 	firebase "firebase.google.com/go/v4"
 	"firebase.google.com/go/v4/messaging"
@@ -69,6 +70,39 @@ func NewNotificationService() *NotificationService {
 	svc.enabled = true
 	log.Println("[FCM] ✅ Firebase Messaging aktif")
 	return svc
+}
+
+// isStaleFCMToken reports whether an FCM send error means the token is
+// permanently invalid (uninstalled app, wrong project, malformed token)
+// and should be deleted, as opposed to transient failures (quota/network)
+// that must keep the token registered.
+func isStaleFCMToken(err error) bool {
+	if err == nil {
+		return false
+	}
+	if messaging.IsUnregistered(err) || messaging.IsSenderIDMismatch(err) || messaging.IsInvalidArgument(err) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "registration-token-not-registered") ||
+		strings.Contains(msg, "sender-id-mismatch") ||
+		strings.Contains(msg, "invalid-argument")
+}
+
+// sendToTokenCleanup sends to one token and deletes it from the registry
+// when FCM reports it stale, so dead devices stop being retried forever.
+func (s *NotificationService) sendToTokenCleanup(ctx context.Context, userRepo *repository.UserRepository, token, title, body string, data map[string]string) {
+	if err := s.SendToToken(ctx, token, title, body, data); err != nil {
+		if isStaleFCMToken(err) && userRepo != nil {
+			if derr := userRepo.DeleteFCMToken(ctx, token); derr != nil {
+				log.Printf("[FCM] Gagal bersihkan token stale: %v", derr)
+			} else {
+				log.Printf("[FCM] Token stale dibersihkan: %v", err)
+			}
+			return
+		}
+		log.Printf("[FCM] Error kirim ke token: %v", err)
+	}
 }
 
 // IsEnabled mengembalikan true jika FCM berhasil dikonfigurasi.
@@ -206,9 +240,7 @@ func (s *NotificationService) NotifyVolumeAlert(
 			if token == "" {
 				continue
 			}
-			if err := s.SendToToken(ctx, token, title, body, data); err != nil {
-				log.Printf("[FCM] Error kirim ke token: %v", err)
-			}
+			s.sendToTokenCleanup(ctx, userRepo, token, title, body, data)
 		}
 		if len(tokens) > 0 {
 			log.Printf("[FCM] ✅ Notifikasi terkirim ke %d perangkat", len(tokens))
@@ -277,10 +309,12 @@ func (s *NotificationService) NotifyChatMessage(
 	}
 
 	if recipientID != nil {
-		// Private message: Kirim ke token spesifik recipient
-		token, err := userRepo.GetFCMToken(ctx, *recipientID)
-		if err == nil && token != "" {
-			s.SendToToken(ctx, token, title, body, data)
+		// Private message: kirim ke semua device recipient yang terdaftar.
+		tokens, err := userRepo.GetFCMTokensByUser(ctx, *recipientID)
+		if err == nil {
+			for _, token := range tokens {
+				s.sendToTokenCleanup(ctx, userRepo, token, title, body, data)
+			}
 		}
 	} else {
 		// Broadcast message: Kirim ke topic agar semua petugas tahu
