@@ -1,7 +1,10 @@
 package router
 
 import (
+	"time"
+
 	"github.com/go-chi/chi/v5"
+	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"github.com/ifauze/visiobin/internal/handlers"
 	"github.com/ifauze/visiobin/internal/middleware"
@@ -15,6 +18,7 @@ func Setup(
 	maintHandler *handlers.MaintenanceHandler,
 	chatHandler *handlers.ChatHandler,
 	binRepo *repository.BinRepository,
+	userRepo *repository.UserRepository,
 	jwtSecret string,
 	broadcaster *services.Broadcaster,
 	allowedOrigins []string,
@@ -31,16 +35,21 @@ func Setup(
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
+	// Cap request bodies globally (all API payloads here are small JSON).
+	r.Use(chimw.RequestSize(1 << 20))
 
 	r.Get("/health", handlers.HealthCheck)
 	r.Get("/ws", broadcaster.ServeWS)
 
+	// Throttle credential endpoints per IP (brute-force / stuffing guard).
+	authLimiter := middleware.NewRateLimiter(10, time.Minute)
+
 	r.Route("/api/v1", func(r chi.Router) {
 		// Auth Public
-		r.Post("/auth/login", authHandler.Login)
-		r.Post("/auth/register", authHandler.Register)
-		r.Post("/auth/guest-login", authHandler.GuestLogin)
-		r.Post("/auth/refresh", authHandler.RefreshToken)
+		r.With(authLimiter.Middleware()).Post("/auth/login", authHandler.Login)
+		r.With(authLimiter.Middleware()).Post("/auth/register", authHandler.Register)
+		r.With(authLimiter.Middleware()).Post("/auth/guest-login", authHandler.GuestLogin)
+		r.With(authLimiter.Middleware()).Post("/auth/refresh", authHandler.RefreshToken)
 
 		// Telemetry Ingest (IoT Key)
 		r.Group(func(r chi.Router) {
@@ -51,7 +60,7 @@ func Setup(
 
 		// Dashboard Protected (JWT)
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.JWTAuth(jwtSecret))
+			r.Use(middleware.JWTAuth(jwtSecret, userRepo))
 
 			// User & Profile
 			r.Group(func(r chi.Router) {

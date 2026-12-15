@@ -1,13 +1,40 @@
 package middleware
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/ifauze/visiobin/internal/models"
+	"github.com/jackc/pgx/v5"
 )
+
+type stubUserLookup struct {
+	users map[string]*models.User
+	err   error
+}
+
+func (s stubUserLookup) GetByID(_ context.Context, id string) (*models.User, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	u, ok := s.users[id]
+	if !ok {
+		return nil, pgx.ErrNoRows
+	}
+	return u, nil
+}
+
+func lookupFor(users ...*models.User) stubUserLookup {
+	m := make(map[string]*models.User, len(users))
+	for _, u := range users {
+		m[u.ID] = u
+	}
+	return stubUserLookup{users: m}
+}
 
 func TestGenerateToken(t *testing.T) {
 	user := &models.User{
@@ -53,7 +80,7 @@ func TestJWTAuth_ValidToken(t *testing.T) {
 		t.Fatalf("Failed to generate token: %v", err)
 	}
 
-	handler := JWTAuth(secret)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := JWTAuth(secret, lookupFor(user))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		claims := GetUserClaims(r)
 		if claims == nil {
 			t.Error("Claims should not be nil for valid token")
@@ -84,7 +111,7 @@ func TestJWTAuth_ValidToken(t *testing.T) {
 
 func TestJWTAuth_MissingToken(t *testing.T) {
 	secret := "test-secret"
-	handler := JWTAuth(secret)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := JWTAuth(secret, stubUserLookup{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("Handler should not be called without token")
 	}))
 
@@ -100,7 +127,7 @@ func TestJWTAuth_MissingToken(t *testing.T) {
 
 func TestJWTAuth_InvalidToken(t *testing.T) {
 	secret := "test-secret"
-	handler := JWTAuth(secret)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := JWTAuth(secret, stubUserLookup{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("Handler should not be called with invalid token")
 	}))
 
@@ -130,7 +157,7 @@ func TestJWTAuth_ExpiredToken(t *testing.T) {
 		t.Fatalf("Failed to generate token: %v", err)
 	}
 
-	handler := JWTAuth(secret)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := JWTAuth(secret, lookupFor(user))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("Handler should not be called with expired token")
 	}))
 
@@ -161,7 +188,7 @@ func TestJWTAuth_QueryParam(t *testing.T) {
 		t.Fatalf("Failed to generate token: %v", err)
 	}
 
-	handler := JWTAuth(secret)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := JWTAuth(secret, lookupFor(user))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		claims := GetUserClaims(r)
 		if claims == nil {
 			t.Error("Claims should not be nil for valid query param token")
@@ -170,7 +197,7 @@ func TestJWTAuth_QueryParam(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	req := httptest.NewRequest("GET", "/test?token="+token, nil)
+	req := httptest.NewRequest("GET", "/api/v1/classifications/export?token="+token, nil)
 	rr := httptest.NewRecorder()
 
 	handler.ServeHTTP(rr, req)
@@ -190,7 +217,7 @@ func TestRequireRole_Allowed(t *testing.T) {
 
 	token, _ := GenerateToken(user, secret, 24)
 
-	handler := JWTAuth(secret)(
+	handler := JWTAuth(secret, lookupFor(user))(
 		RequireRole("admin", "technician")(
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
@@ -219,7 +246,7 @@ func TestRequireRole_Forbidden(t *testing.T) {
 
 	token, _ := GenerateToken(user, secret, 24)
 
-	handler := JWTAuth(secret)(
+	handler := JWTAuth(secret, lookupFor(user))(
 		RequireRole("admin")(
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				t.Error("Handler should not be called for unauthorized role")
@@ -235,5 +262,101 @@ func TestRequireRole_Forbidden(t *testing.T) {
 
 	if rr.Code != http.StatusForbidden {
 		t.Errorf("Expected status 403 for operator accessing admin-only, got %d", rr.Code)
+	}
+}
+
+func okHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+}
+
+func bearerReq(token string) *http.Request {
+	req := httptest.NewRequest("GET", "/test", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	return req
+}
+
+func TestJWTAuth_RejectsRefreshTokenAsAccess(t *testing.T) {
+	secret := "test-secret"
+	user := &models.User{ID: "user-rt", Username: "rt", Role: "operator"}
+	refresh, err := GenerateRefreshToken(user.ID, secret)
+	if err != nil {
+		t.Fatalf("GenerateRefreshToken: %v", err)
+	}
+	rr := httptest.NewRecorder()
+	JWTAuth(secret, lookupFor(user))(okHandler()).ServeHTTP(rr, bearerReq(refresh))
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("refresh token as access: got %d, want 401", rr.Code)
+	}
+}
+
+func TestJWTAuth_RejectsTokenOfDeletedUser(t *testing.T) {
+	secret := "test-secret"
+	user := &models.User{ID: "deleted-user", Username: "gone", Role: "operator"}
+	token, _ := GenerateToken(user, secret, 24)
+	rr := httptest.NewRecorder()
+	JWTAuth(secret, stubUserLookup{})(okHandler()).ServeHTTP(rr, bearerReq(token))
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("deleted user token: got %d, want 401", rr.Code)
+	}
+}
+
+func TestJWTAuth_UsesCurrentDBRoleAfterDemotion(t *testing.T) {
+	secret := "test-secret"
+	tokenUser := &models.User{ID: "demoted", Username: "d", Role: "admin"}
+	token, _ := GenerateToken(tokenUser, secret, 24)
+	dbUser := &models.User{ID: "demoted", Username: "d", Role: "guest"}
+
+	var seenRole string
+	h := JWTAuth(secret, lookupFor(dbUser))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenRole = GetUserClaims(r).Role
+		w.WriteHeader(http.StatusOK)
+	}))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, bearerReq(token))
+	if rr.Code != http.StatusOK || seenRole != "guest" {
+		t.Errorf("demoted admin: code=%d seenRole=%q, want 200/guest (DB role is authoritative)", rr.Code, seenRole)
+	}
+
+	adminOnly := JWTAuth(secret, lookupFor(dbUser))(RequireRole("admin")(okHandler()))
+	rr2 := httptest.NewRecorder()
+	adminOnly.ServeHTTP(rr2, bearerReq(token))
+	if rr2.Code != http.StatusForbidden {
+		t.Errorf("demoted admin on admin-only route: got %d, want 403", rr2.Code)
+	}
+}
+
+func TestJWTAuth_DBErrorReturns503(t *testing.T) {
+	secret := "test-secret"
+	user := &models.User{ID: "user-err", Username: "e", Role: "operator"}
+	token, _ := GenerateToken(user, secret, 24)
+	lookup := stubUserLookup{err: errors.New("connection refused")}
+	rr := httptest.NewRecorder()
+	JWTAuth(secret, lookup)(okHandler()).ServeHTTP(rr, bearerReq(token))
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Errorf("DB lookup failure: got %d, want 503", rr.Code)
+	}
+}
+
+func TestJWTAuth_SyntheticGuestSkipsLookup(t *testing.T) {
+	secret := "test-secret"
+	user := &models.User{ID: "guest-abc12345", Username: "guest-abc12345", Role: "guest"}
+	token, _ := GenerateToken(user, secret, 24)
+	rr := httptest.NewRecorder()
+	// No DB row exists for synthetic guest sessions; they must still pass.
+	JWTAuth(secret, stubUserLookup{})(okHandler()).ServeHTTP(rr, bearerReq(token))
+	if rr.Code != http.StatusOK {
+		t.Errorf("synthetic guest token: got %d, want 200", rr.Code)
+	}
+}
+
+func TestJWTAuth_QueryTokenRejectedOutsideExport(t *testing.T) {
+	secret := "test-secret"
+	user := &models.User{ID: "user-q", Username: "q", Role: "operator"}
+	token, _ := GenerateToken(user, secret, 24)
+	req := httptest.NewRequest("GET", "/api/v1/bins?token="+token, nil)
+	rr := httptest.NewRecorder()
+	JWTAuth(secret, lookupFor(user))(okHandler()).ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("query token on /bins: got %d, want 401", rr.Code)
 	}
 }

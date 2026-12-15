@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -13,20 +14,29 @@ import (
 	"github.com/ifauze/visiobin/internal/middleware"
 )
 
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool {
-		// In production, validate against allowed origins
-		origin := r.Header.Get("Origin")
-		if origin == "" {
-			return true // Allow non-browser clients (IoT, etc.)
-		}
-		// Accept localhost for development
-		if strings.Contains(origin, "localhost") || strings.Contains(origin, "127.0.0.1") {
+// originAllowed reports whether a WebSocket Origin header may connect:
+// non-browser clients (no Origin) and configured origins are allowed.
+// Configuration matches on scheme+hostname, ignoring port, because the
+// shared ALLOWED_ORIGINS entries do not consistently carry ports
+// (e.g. "http://10.33.69.25" vs a dashboard served on :3000).
+func originAllowed(origin string, allowed []string) bool {
+	if origin == "" {
+		return true
+	}
+	if strings.Contains(origin, "localhost") || strings.Contains(origin, "127.0.0.1") || strings.Contains(origin, "[::1]") {
+		return true
+	}
+	want, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	for _, entry := range allowed {
+		have, err := url.Parse(strings.TrimSpace(entry))
+		if err == nil && have.Scheme == want.Scheme && have.Hostname() == want.Hostname() {
 			return true
 		}
-		// Accept any origin for now — should be restricted in production
-		return true
-	},
+	}
+	return false
 }
 
 type Client struct {
@@ -42,13 +52,14 @@ type directMessage struct {
 }
 
 type Broadcaster struct {
-	clients    map[*Client]bool
-	broadcast  chan interface{}
-	direct     chan directMessage
-	register   chan *Client
-	unregister chan *Client
-	mu         sync.Mutex
-	jwtSecret  string
+	clients        map[*Client]bool
+	broadcast      chan interface{}
+	direct         chan directMessage
+	register       chan *Client
+	unregister     chan *Client
+	mu             sync.Mutex
+	jwtSecret      string
+	allowedOrigins []string
 }
 
 func NewBroadcaster() *Broadcaster {
@@ -64,6 +75,12 @@ func NewBroadcaster() *Broadcaster {
 // SetJWTSecret configures the JWT secret for WebSocket authentication
 func (b *Broadcaster) SetJWTSecret(secret string) {
 	b.jwtSecret = secret
+}
+
+// SetAllowedOrigins configures which browser Origin headers may connect
+// via WebSocket (see originAllowed).
+func (b *Broadcaster) SetAllowedOrigins(origins []string) {
+	b.allowedOrigins = origins
 }
 
 func (b *Broadcaster) Run() {
@@ -169,6 +186,11 @@ func (b *Broadcaster) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool {
+			return originAllowed(r.Header.Get("Origin"), b.allowedOrigins)
+		},
+	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("WS: Upgrade error: %v", err)

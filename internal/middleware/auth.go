@@ -2,12 +2,14 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/ifauze/visiobin/internal/models"
+	"github.com/jackc/pgx/v5"
 )
 
 type contextKey string
@@ -69,7 +71,23 @@ func ValidateRefreshToken(tokenString, secret string) (string, error) {
 	return claims.Subject, nil
 }
 
-func JWTAuth(secret string) func(http.Handler) http.Handler {
+// UserLookup resolves a user by ID for revocation checks. The concrete
+// *repository.UserRepository satisfies it.
+type UserLookup interface {
+	GetByID(ctx context.Context, id string) (*models.User, error)
+}
+
+// exportPath is the only route that may authenticate via ?token= (browser
+// downloads cannot set an Authorization header). Everywhere else a token in
+// the URL leaks into proxy/browser logs for no benefit.
+const exportPath = "/api/v1/classifications/export"
+
+// JWTAuth verifies an access token and authorizes against CURRENT user
+// state: the token must be an access token (issuer visiobin-api, non-empty
+// user/role) and — except for synthetic guest sessions, which have no DB
+// row — the user must still exist, with role taken from the DB. That makes
+// deletion/demotion effective immediately instead of at token expiry.
+func JWTAuth(secret string, users UserLookup) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tokenString := ""
@@ -81,8 +99,7 @@ func JWTAuth(secret string) func(http.Handler) http.Handler {
 				}
 			}
 
-			// Fallback to query param for file exports
-			if tokenString == "" {
+			if tokenString == "" && r.URL.Path == exportPath {
 				tokenString = r.URL.Query().Get("token")
 			}
 
@@ -102,7 +119,7 @@ func JWTAuth(secret string) func(http.Handler) http.Handler {
 				return []byte(secret), nil
 			})
 
-			if err != nil || !token.Valid {
+			if err != nil || !token.Valid || claims.Issuer != "visiobin-api" || claims.UserID == "" || claims.Role == "" {
 				writeJSON(w, http.StatusUnauthorized, models.APIResponse{
 					Success: false,
 					Message: "Invalid or expired token",
@@ -110,10 +127,39 @@ func JWTAuth(secret string) func(http.Handler) http.Handler {
 				return
 			}
 
+			if !isSyntheticGuest(claims) {
+				if users == nil {
+					writeJSON(w, http.StatusUnauthorized, models.APIResponse{
+						Success: false,
+						Message: "Invalid or expired token",
+					})
+					return
+				}
+				dbUser, err := users.GetByID(r.Context(), claims.UserID)
+				if err != nil {
+					status := http.StatusServiceUnavailable
+					message := "Authentication service unavailable"
+					if errors.Is(err, pgx.ErrNoRows) {
+						status = http.StatusUnauthorized
+						message = "Invalid or expired token"
+					}
+					writeJSON(w, status, models.APIResponse{Success: false, Message: message})
+					return
+				}
+				claims.Role = dbUser.Role
+				claims.Username = dbUser.Username
+			}
+
 			ctx := context.WithValue(r.Context(), UserContextKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// isSyntheticGuest reports whether claims describe an ephemeral guest-login
+// session (see handlers.GuestLogin), which intentionally has no users row.
+func isSyntheticGuest(claims *JWTClaims) bool {
+	return claims.Role == "guest" && strings.HasPrefix(claims.UserID, "guest-")
 }
 
 func RequireRole(roles ...string) func(http.Handler) http.Handler {

@@ -47,6 +47,7 @@ func main() {
 	notifSvc    := services.NewNotificationService()
 	broadcaster := services.NewBroadcaster()
 	broadcaster.SetJWTSecret(cfg.JWTSecret)
+	broadcaster.SetAllowedOrigins(cfg.AllowedOrigins)
 	go broadcaster.Run()
 	forecastSvc := services.NewForecastService(telemetryRepo, binRepo, userRepo, notifSvc, broadcaster)
 	dashboardSvc := services.NewDashboardService(db.Pool)
@@ -60,7 +61,7 @@ func main() {
 	chatHandler := handlers.NewChatHandler(chatRepo, userRepo, broadcaster, notifSvc)
 
 
-	r := router.Setup(authHandler, binHandler, maintHandler, chatHandler, binRepo, cfg.JWTSecret, broadcaster, cfg.AllowedOrigins)
+	r := router.Setup(authHandler, binHandler, maintHandler, chatHandler, binRepo, userRepo, cfg.JWTSecret, broadcaster, cfg.AllowedOrigins)
 
 
 	// Background Worker: Heartbeat & Data Retention
@@ -100,6 +101,10 @@ func main() {
 	server := &http.Server{
 		Addr:    ":" + cfg.Port,
 		Handler: r,
+		// Bound slow-loris style abuse. WriteTimeout stays unset: CSV
+		// exports and hijacked WebSocket connections must not be cut.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	// Graceful Shutdown

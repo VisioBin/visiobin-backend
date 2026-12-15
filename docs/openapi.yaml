@@ -76,7 +76,7 @@ components:
           type: string
         status:
           type: string
-          enum: [online, offline, maintenance]
+          enum: [active, inactive]
         volume_organic_pct:
           type: number
         volume_inorganic_pct:
@@ -133,7 +133,7 @@ components:
           type: string
         type:
           type: string
-          enum: [volume_high, volume_critical, gas_warning, gas_critical]
+          enum: [volume_high_organik, volume_high_anorganik, volume_critical_organik, volume_critical_anorganik, gas_warning, gas_critical]
         message:
           type: string
         severity:
@@ -208,8 +208,13 @@ paths:
                 type: object
                 properties:
                   success: { type: boolean }
-                  token: { type: string }
-                  user: { $ref: '#/components/schemas/User' }
+                  message: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      token: { type: string }
+                      refresh_token: { type: string }
+                      user: { $ref: '#/components/schemas/User' }
         '401':
           description: Invalid credentials
           content:
@@ -227,10 +232,11 @@ paths:
           application/json:
             schema:
               type: object
-              required: [username, password, full_name]
+              required: [username, email, password]
               properties:
                 username: { type: string }
-                password: { type: string }
+                email: { type: string }
+                password: { type: string, description: "Min. 8 chars with upper, lower and digit. Self-registered accounts start with role guest; staff roles require admin promotion." }
                 full_name: { type: string }
       responses:
         '201':
@@ -238,10 +244,10 @@ paths:
         '400':
           description: Validation error
 
-  /auth/guest:
+  /auth/guest-login:
     post:
       summary: Guest Login
-      description: Get a limited JWT token for monitoring-only access
+      description: Get a limited JWT token for monitoring-only access (synthetic guest session, no refresh token)
       tags: [Authentication]
       security: []
       responses:
@@ -252,7 +258,12 @@ paths:
               schema:
                 type: object
                 properties:
-                  token: { type: string }
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      token: { type: string }
+                      user: { $ref: '#/components/schemas/User' }
 
   /auth/profile:
     put:
@@ -269,6 +280,84 @@ paths:
       responses:
         '200':
           description: Profile updated
+
+  /auth/refresh:
+    post:
+      summary: Refresh access token
+      tags: [Authentication]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        '200':
+          description: New access + refresh token pair (nested under data)
+
+  /auth/users:
+    get:
+      summary: List registered users (staff roles)
+      tags: [Authentication]
+      responses:
+        '200':
+          description: Paginated user list
+
+  /auth/users/{id}/role:
+    put:
+      summary: Update user role (admin only)
+      tags: [Authentication]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [admin, operator, manager, technician] }
+      responses:
+        '200':
+          description: Role updated
+
+  /auth/fcm-token:
+    put:
+      summary: Update current user's FCM token (staff roles)
+      tags: [Authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fcm_token]
+              properties:
+                fcm_token: { type: string }
+      responses:
+        '200':
+          description: FCM token updated
+
+  /auth/users/{id}:
+    delete:
+      summary: Delete user (admin only)
+      tags: [Authentication]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: User deleted
 
   # --- IOT DATA INGESTION ---
   /telemetry:
@@ -289,13 +378,24 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/Telemetry' }
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Telemetry' }
+                  page: { type: integer }
+                  limit: { type: integer }
+                  total: { type: integer }
     post:
       summary: Ingest Sensor Telemetry
       description: |
         Endpoint for ESP32/Raspberry Pi to send sensor data.
-        Requires `X-API-Key` in header.
+        Requires `X-API-Key` in header; `bin_id` must be the bin that owns
+        the presented key (403 otherwise). Volume percentages are computed
+        server-side from distances — sending `volume_*_pct` is ignored.
+        Short ESP32 aliases are accepted: dist_org, dist_inorg, weight_org,
+        weight_inorg, gas_ppm.
       tags: [IoT Data]
       security:
         - apiKeyAuth: []
@@ -308,10 +408,13 @@ paths:
               required: [bin_id]
               properties:
                 bin_id: { type: string }
-                volume_organic_pct: { type: number }
-                volume_inorganic_pct: { type: number }
-                weight_kg: { type: number }
+                distance_organic_cm: { type: number }
+                distance_inorganic_cm: { type: number }
+                weight_organic_kg: { type: number }
+                weight_inorganic_kg: { type: number }
                 gas_amonia_ppm: { type: number }
+                battery_pct: { type: integer }
+                wifi_rssi_dbm: { type: integer }
       responses:
         '201':
           description: Telemetry saved
@@ -335,8 +438,15 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/Classification' }
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Classification' }
+                  page: { type: integer }
+                  limit: { type: integer }
+                  total: { type: integer }
     post:
       summary: Log AI Vision Classification
       description: |
@@ -351,7 +461,7 @@ paths:
           application/json:
             schema:
               type: object
-              required: [bin_id, predicted_class, confidence]
+              required: [bin_id, predicted_class]
               properties:
                 bin_id: { type: string }
                 predicted_class: { type: string, enum: [organic, inorganic] }
@@ -360,6 +470,52 @@ paths:
       responses:
         '201':
           description: Classification logged
+
+  /classifications/export:
+    get:
+      summary: Export classifications as CSV
+      description: |
+        The only endpoint that also accepts `?token=` query auth (browser
+        download); prefer the Authorization header. Returns text/csv.
+      tags: [Analytics]
+      responses:
+        '200':
+          description: CSV file download
+
+  # --- CHAT ---
+  /chat:
+    post:
+      summary: Send a chat message (general or DM)
+      tags: [Chat]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string }
+                recipient_id: { type: string, nullable: true, description: "Omit/null for general chat; set for a private DM" }
+      responses:
+        '201':
+          description: Message saved and broadcast (DM only to sender+recipient)
+
+  /chat/history:
+    get:
+      summary: Chat history for current user
+      tags: [Chat]
+      parameters:
+        - name: other_id
+          in: query
+          description: When set, returns the private conversation with that user
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50 }
+      responses:
+        '200':
+          description: Messages in chronological order
 
   # --- BIN MANAGEMENT ---
   /bins:
@@ -372,8 +528,15 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/Bin' }
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Bin' }
+                  page: { type: integer }
+                  limit: { type: integer }
+                  total: { type: integer }
     post:
       summary: Register a new VisioBin station
       tags: [Bins]
@@ -383,11 +546,14 @@ paths:
           application/json:
             schema:
               type: object
-              required: [id, name, location]
+              required: [name]
               properties:
-                id: { type: string }
                 name: { type: string }
                 location: { type: string }
+                latitude: { type: number }
+                longitude: { type: number }
+                max_volume_cm: { type: number }
+                max_weight_kg: { type: number }
       responses:
         '201':
           description: Bin registered
@@ -406,7 +572,29 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Bin' }
-  
+    put:
+      summary: Update Bin (admin/technician)
+      tags: [Bins]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Bin updated
+    delete:
+      summary: Delete Bin (admin/technician)
+      tags: [Bins]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Bin deleted
+
   /bins/{id}/history:
     get:
       summary: Get Bin Sensor History
@@ -416,9 +604,17 @@ paths:
           in: path
           required: true
           schema: { type: string }
-        - name: days
+        - name: from
           in: query
-          schema: { type: integer, default: 7 }
+          description: RFC3339 start time (default now-24h)
+          schema: { type: string }
+        - name: to
+          in: query
+          description: RFC3339 end time (default now)
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100 }
       responses:
         '200':
           description: Success
@@ -457,8 +653,15 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/Alert' }
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Alert' }
+                  page: { type: integer }
+                  limit: { type: integer }
+                  total: { type: integer }
 
   /alerts/{id}/read:
     put:
@@ -483,8 +686,15 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/MaintenanceLog' }
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/MaintenanceLog' }
+                  page: { type: integer }
+                  limit: { type: integer }
+                  total: { type: integer }
     post:
       summary: Create Maintenance Log
       tags: [Maintenance]
@@ -494,14 +704,44 @@ paths:
           application/json:
             schema:
               type: object
-              required: [bin_id, action]
+              required: [bin_id, action_type]
               properties:
                 bin_id: { type: string }
-                action: { type: string }
+                action_type: { type: string }
                 notes: { type: string }
       responses:
         '201':
           description: Log saved
+
+  /maintenance/{id}:
+    delete:
+      summary: Delete maintenance log (admin/operator/technician)
+      tags: [Maintenance]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Log deleted
+
+  /ws:
+    get:
+      summary: Realtime WebSocket
+      description: |
+        Upgrade to WebSocket. Authentication is mandatory via
+        `?token=<access-token>` (401 otherwise). Events:
+        telemetry_updated, classification_logged, chat_message,
+        alert_created. Private chat events are delivered only to
+        sender and recipient.
+      tags: [System]
+      security: []
+      responses:
+        '101':
+          description: Switching protocols
+        '401':
+          description: Missing/invalid access token
 
   /health:
     get:

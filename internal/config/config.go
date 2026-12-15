@@ -45,7 +45,7 @@ func Load() (*Config, error) {
 
 	jwtExpiry, err := strconv.Atoi(requireEnv("JWT_EXPIRY_HOURS"))
 	if err != nil {
-		jwtExpiry = 72
+		jwtExpiry = 24
 	}
 
 	conf := &Config{
