@@ -122,9 +122,9 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Security: Public registration is always assigned "operator" role.
-	// Only admins can assign other roles via PUT /auth/users/{id}/role.
-	req.Role = "operator"
+	// Security: Public registration is always assigned the least-privilege
+	// "guest" role. Only admins can promote via PUT /auth/users/{id}/role.
+	req.Role = publicRegistrationRole()
 
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
@@ -331,8 +331,15 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// publicRegistrationRole is the role every self-registered account starts
+// with. Staff roles (operator/manager/technician/admin) require promotion
+// by an existing admin via UpdateUserRole.
+func publicRegistrationRole() string {
+	return "guest"
+}
+
 // UpdateUserRole allows admins to change a user's role.
-// This is the only way to assign roles other than "operator".
+// This is the only way to assign staff roles.
 func (h *AuthHandler) UpdateUserRole(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if id == "" {

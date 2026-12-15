@@ -59,7 +59,35 @@ func Load() (*Config, error) {
 		AllowedOrigins: splitEnvList(requireEnv("ALLOWED_ORIGINS")),
 	}
 
+	// shortcut: DB_PASSWORD placeholder (e.g. "postgres" from compose examples)
+	// is not rejected here; upgrade when the deployment stops using example defaults.
+	if err := validateSecretValue("JWT_SECRET", conf.JWTSecret); err != nil {
+		return nil, err
+	}
+	if err := validateSecretValue("API_KEY", conf.APIKey); err != nil {
+		return nil, err
+	}
+
 	return conf, nil
+}
+
+// validateSecretValue rejects empty, known-placeholder, and short secrets so
+// copying .env.example unchanged cannot boot a forgeable deployment.
+func validateSecretValue(name, value string) error {
+	if value == "" {
+		return fmt.Errorf("%s is required", name)
+	}
+	switch value {
+	case "your_super_secret_key_change_me", "your_iot_api_key_change_me":
+		return fmt.Errorf("%s is set to a known placeholder from .env.example; set a strong secret", name)
+	}
+	if strings.Contains(value, "change_me") {
+		return fmt.Errorf("%s contains a placeholder marker; set a strong secret", name)
+	}
+	if len(value) < 16 {
+		return fmt.Errorf("%s is too short (minimum 16 characters)", name)
+	}
+	return nil
 }
 
 func requireEnv(key string) string {

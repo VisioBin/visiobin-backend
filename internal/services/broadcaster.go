@@ -10,6 +10,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
+	"github.com/ifauze/visiobin/internal/middleware"
 )
 
 var upgrader = websocket.Upgrader{
@@ -35,9 +36,15 @@ type Client struct {
 	role   string
 }
 
+type directMessage struct {
+	message    interface{}
+	recipients map[string]bool
+}
+
 type Broadcaster struct {
 	clients    map[*Client]bool
 	broadcast  chan interface{}
+	direct     chan directMessage
 	register   chan *Client
 	unregister chan *Client
 	mu         sync.Mutex
@@ -48,6 +55,7 @@ func NewBroadcaster() *Broadcaster {
 	return &Broadcaster{
 		clients:    make(map[*Client]bool),
 		broadcast:  make(chan interface{}),
+		direct:     make(chan directMessage),
 		register:   make(chan *Client),
 		unregister: make(chan *Client),
 	}
@@ -77,22 +85,34 @@ func (b *Broadcaster) Run() {
 			log.Println("WS: Client disconnected")
 
 		case message := <-b.broadcast:
-			msgBytes, err := json.Marshal(message)
-			if err != nil {
-				log.Printf("WS: Error marshaling broadcast message: %v", err)
-				continue
-			}
+			b.deliver(message, nil)
 
-			b.mu.Lock()
-			for client := range b.clients {
-				select {
-				case client.send <- msgBytes:
-				default:
-					close(client.send)
-					delete(b.clients, client)
-				}
-			}
-			b.mu.Unlock()
+		case dm := <-b.direct:
+			b.deliver(dm.message, dm.recipients)
+		}
+	}
+}
+
+// deliver sends message to every connected client, or only to recipients
+// when non-nil (keyed by user ID). Must be called from Run's goroutine.
+func (b *Broadcaster) deliver(message interface{}, recipients map[string]bool) {
+	msgBytes, err := json.Marshal(message)
+	if err != nil {
+		log.Printf("WS: Error marshaling broadcast message: %v", err)
+		return
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for client := range b.clients {
+		if recipients != nil && !recipients[client.userID] {
+			continue
+		}
+		select {
+		case client.send <- msgBytes:
+		default:
+			close(client.send)
+			delete(b.clients, client)
 		}
 	}
 }
@@ -101,34 +121,52 @@ func (b *Broadcaster) Broadcast(message interface{}) {
 	b.broadcast <- message
 }
 
-func (b *Broadcaster) ServeWS(w http.ResponseWriter, r *http.Request) {
-	// Authenticate WebSocket connection via token query param
-	userID := "anonymous"
-	role := "guest"
-
-	tokenString := r.URL.Query().Get("token")
-	if tokenString != "" && b.jwtSecret != "" {
-		claims := &struct {
-			UserID   string `json:"user_id"`
-			Username string `json:"username"`
-			Role     string `json:"role"`
-			jwt.RegisteredClaims
-		}{}
-
-		token, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (interface{}, error) {
-			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-				return nil, jwt.ErrSignatureInvalid
-			}
-			return []byte(b.jwtSecret), nil
-		})
-
-		if err == nil && token.Valid {
-			userID = claims.UserID
-			role = claims.Role
-		} else {
-			log.Printf("WS: Invalid token from %s: %v", r.RemoteAddr, err)
-			// Still allow connection but as anonymous/guest for monitoring dashboards
+// BroadcastToUsers sends message only to connected clients whose user ID is
+// listed (used for private chat; callers include the sender so they see echo).
+func (b *Broadcaster) BroadcastToUsers(message interface{}, userIDs ...string) {
+	recipients := make(map[string]bool, len(userIDs))
+	for _, id := range userIDs {
+		if id != "" {
+			recipients[id] = true
 		}
+	}
+	b.direct <- directMessage{message: message, recipients: recipients}
+}
+
+// authenticateWS validates the ?token= access token. It fails closed: no
+// token, an invalid/expired token, a refresh token (which carries no
+// user_id/role claims), or an unconfigured server secret are all rejected.
+func authenticateWS(r *http.Request, secret string) (userID, role string, ok bool) {
+	if secret == "" {
+		return "", "", false
+	}
+	tokenString := r.URL.Query().Get("token")
+	if tokenString == "" {
+		return "", "", false
+	}
+
+	claims := &middleware.JWTClaims{}
+	token, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (interface{}, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, jwt.ErrSignatureInvalid
+		}
+		return []byte(secret), nil
+	})
+	if err != nil || !token.Valid || claims.UserID == "" || claims.Role == "" {
+		return "", "", false
+	}
+	return claims.UserID, claims.Role, true
+}
+
+func (b *Broadcaster) ServeWS(w http.ResponseWriter, r *http.Request) {
+	// Authenticate WebSocket connection via token query param.
+	// Unauthenticated connections are rejected, never downgraded to guest:
+	// every connected client receives chat/telemetry events.
+	userID, role, ok := authenticateWS(r, b.jwtSecret)
+	if !ok {
+		log.Printf("WS: Rejected unauthenticated connection from %s", r.RemoteAddr)
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
 	}
 
 	conn, err := upgrader.Upgrade(w, r, nil)
@@ -162,23 +200,13 @@ func (c *Client) readPump(b *Broadcaster) {
 		return nil
 	})
 
+	// Client frames are read only for liveness (pong/deadline handling).
+	// Chat must go through the authenticated REST endpoint so it is sender-
+	// stamped and persisted; relaying raw client frames here would let any
+	// connected client inject unattributed messages into every dashboard.
 	for {
-		_, p, err := c.conn.ReadMessage()
-		if err != nil {
+		if _, _, err := c.conn.ReadMessage(); err != nil {
 			break
-		}
-
-		var msg struct {
-			Event string      `json:"event"`
-			Data  interface{} `json:"data"`
-		}
-		if err := json.Unmarshal(p, &msg); err == nil {
-			// If it's a client message, broadcast it to others
-			// Note: In a production app, we should validate the sender and save to DB here.
-			// But since Broadcaster is generic, we'll just relay for now or handle specifically.
-			if msg.Event == "send_chat" {
-				b.broadcast <- msg
-			}
 		}
 	}
 }
