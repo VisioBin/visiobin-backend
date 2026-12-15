@@ -36,7 +36,7 @@ func (r *TelemetryRepository) InsertReading(ctx context.Context, req *models.Tel
 			weight_organic_kg, weight_inorganic_kg, gas_amonia_ppm,
 			volume_organic_pct, volume_inorganic_pct, battery_pct, wifi_rssi_dbm
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, 100), COALESCE($10, -50))
 		RETURNING 
 			id, bin_id, distance_organic_cm, distance_inorganic_cm,
 			weight_organic_kg, weight_inorganic_kg, gas_amonia_ppm,
