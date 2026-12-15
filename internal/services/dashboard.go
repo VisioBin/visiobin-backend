@@ -41,14 +41,15 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 	`
 	s.pool.QueryRow(ctx, nearFullQuery).Scan(&summary.BinsNearFull)
 
-	// Today's classification stats
+	// Today's classification stats. "Today" is the operations day in
+	// Asia/Jakarta, matching the frontend daily grouping.
 	const statsQuery = `
-		SELECT 
+		SELECT
 			COUNT(*),
 			COUNT(*) FILTER (WHERE predicted_class = 'organic'),
 			COUNT(*) FILTER (WHERE predicted_class = 'inorganic')
-		FROM classification_logs 
-		WHERE classified_at::date = CURRENT_DATE
+		FROM classification_logs
+		WHERE (classified_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date
 	`
 	s.pool.QueryRow(ctx, statsQuery).Scan(
 		&summary.TotalClassToday,
@@ -92,16 +93,16 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		}
 	}
 
-	// Daily Classification Stats (Last 7 Days)
+	// Daily Classification Stats (Last 7 Days, Asia/Jakarta day boundaries)
 	const dailyStatsQuery = `
-		SELECT 
-			TO_CHAR(classified_at, 'DD/MM') as day,
+		SELECT
+			TO_CHAR(classified_at AT TIME ZONE 'Asia/Jakarta', 'DD/MM') as day,
 			COUNT(*) FILTER (WHERE predicted_class = 'organic') as org,
 			COUNT(*) FILTER (WHERE predicted_class = 'inorganic') as inorg
 		FROM classification_logs
 		WHERE classified_at > NOW() - INTERVAL '7 days'
-		GROUP BY 1, date_trunc('day', classified_at)
-		ORDER BY date_trunc('day', classified_at)
+		GROUP BY 1, date_trunc('day', classified_at AT TIME ZONE 'Asia/Jakarta')
+		ORDER BY date_trunc('day', classified_at AT TIME ZONE 'Asia/Jakarta')
 	`
 	dailyRows, err := s.pool.Query(ctx, dailyStatsQuery)
 	if err == nil {

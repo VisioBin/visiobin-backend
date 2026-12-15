@@ -2,6 +2,34 @@ package config
 
 import "testing"
 
+func TestValidateDBPassword(t *testing.T) {
+	tests := []struct {
+		name   string
+		value  string
+		wantOK bool
+	}{
+		{"empty means no password auth configured", "", true},
+		{"docker default postgres", "postgres", false},
+		{"capitalized Postgres", "Postgres", false},
+		{"generic password", "password", false},
+		{"contains change_me marker", "db_change_me_123", false},
+		{"strong unique password", "xK9mQ2vLp7zz!42", true},
+		{"long passphrase", "correct-horse-battery-staple", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateDBPassword(tt.value)
+			if tt.wantOK && err != nil {
+				t.Errorf("validateDBPassword(%q) = %v, want accepted", tt.value, err)
+			}
+			if !tt.wantOK && err == nil {
+				t.Errorf("validateDBPassword(%q) accepted, want rejected", tt.value)
+			}
+		})
+	}
+}
+
 func TestValidateSecretValue(t *testing.T) {
 	tests := []struct {
 		name  string
