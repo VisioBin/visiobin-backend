@@ -171,8 +171,12 @@ func (r *UserRepository) GetFCMToken(ctx context.Context, userID string) (string
 
 func (r *UserRepository) Delete(ctx context.Context, id string) error {
 	query := "DELETE FROM users WHERE id = $1"
-	if _, err := r.pool.Exec(ctx, query, id); err != nil {
+	tag, err := r.pool.Exec(ctx, query, id)
+	if err != nil {
 		return fmt.Errorf("delete user: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: delete user %s", ErrNotFound, id)
 	}
 	return nil
 }
@@ -184,7 +188,7 @@ func (r *UserRepository) UpdateRole(ctx context.Context, userID, role string) er
 		return fmt.Errorf("update role: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("user not found")
+		return fmt.Errorf("%w: update role for user %s", ErrNotFound, userID)
 	}
 	return nil
 }

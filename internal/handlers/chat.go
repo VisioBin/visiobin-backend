@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strconv"
 
 	"github.com/ifauze/visiobin/internal/middleware"
 	"github.com/ifauze/visiobin/internal/models"
@@ -92,10 +91,7 @@ func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ChatHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
-	limit := 50
-	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
-		limit = l
-	}
+	limit := parseLimit(r.URL.Query().Get("limit"), 50, 200)
 
 	claims := middleware.GetUserClaims(r)
 	if claims == nil {

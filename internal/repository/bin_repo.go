@@ -139,8 +139,12 @@ func (r *BinRepository) Update(ctx context.Context, id string, req *models.Updat
 }
 
 func (r *BinRepository) Delete(ctx context.Context, id string) error {
-	if _, err := r.pool.Exec(ctx, "DELETE FROM bins WHERE id = $1", id); err != nil {
+	tag, err := r.pool.Exec(ctx, "DELETE FROM bins WHERE id = $1", id)
+	if err != nil {
 		return fmt.Errorf("delete bin %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: delete bin %s", ErrNotFound, id)
 	}
 	return nil
 }

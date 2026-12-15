@@ -1,11 +1,11 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"os"
-	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,20 +25,64 @@ func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	json.NewEncoder(w).Encode(data)
 }
 
+// HealthPinger abstracts the DB pool ping for the health endpoint.
+type HealthPinger interface {
+	Ping(ctx context.Context) error
+}
+
 // HealthCheck handler untuk monitoring dan Docker HEALTHCHECK.
-// Endpoint: GET /health
-// Tidak memerlukan autentikasi.
-func HealthCheck(w http.ResponseWriter, r *http.Request) {
-	uptime := time.Since(startTime)
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"success":    true,
-		"status":     "ok",
-		"service":    "VisioBin API",
-		"version":    "1.0.0",
-		"env":        os.Getenv("ENV"),
-		"uptime_sec": int(uptime.Seconds()),
-		"go_version": runtime.Version(),
-	})
+// Endpoint: GET /health (tanpa autentikasi). Reports 503 degraded when
+// the database cannot be reached instead of always claiming "ok", so
+// monitors stop routing traffic to a dead backend.
+func HealthCheck(pinger HealthPinger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		uptime := time.Since(startTime)
+		payload := map[string]interface{}{
+			"success":    true,
+			"status":     "ok",
+			"service":    "VisioBin API",
+			"version":    "1.0.0",
+			"uptime_sec": int(uptime.Seconds()),
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if pinger == nil || pinger.Ping(ctx) != nil {
+			payload["success"] = false
+			payload["status"] = "degraded"
+			writeJSON(w, http.StatusServiceUnavailable, payload)
+			return
+		}
+
+		writeJSON(w, http.StatusOK, payload)
+	}
+}
+
+// parseLimit parses a ?limit= query value with a default and a hard cap.
+func parseLimit(raw string, def, max int) int {
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return def
+	}
+	if n > max {
+		return max
+	}
+	return n
+}
+
+// csvSafeCell neutralizes spreadsheet formula injection: cells whose first
+// non-space character is =, +, - or @ are prefixed with a single quote so
+// spreadsheet apps treat them as text, not formulas.
+func csvSafeCell(s string) string {
+	trimmed := strings.TrimLeft(s, " \t\r")
+	if trimmed == "" {
+		return s
+	}
+	switch trimmed[0] {
+	case '=', '+', '-', '@':
+		return "'" + s
+	}
+	return s
 }
 
 // clampFloat limits a value to the range [min, max]

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -174,6 +175,110 @@ func TestBinMatchesAuthenticatedBin(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := binMatchesAuthenticatedBin(requestWithAuthenticatedBin(tt.authBinID), tt.requestBin); got != tt.want {
 				t.Errorf("binMatchesAuthenticatedBin(auth=%q, bin=%q) = %v, want %v", tt.authBinID, tt.requestBin, got, tt.want)
+			}
+		})
+	}
+}
+
+type fakePinger struct{ err error }
+
+func (f fakePinger) Ping(_ context.Context) error { return f.err }
+
+func TestHealthCheckReflectsDBPing(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		pinger HealthPinger
+		want   int
+	}{
+		{"db ok", fakePinger{}, http.StatusOK},
+		{"db down", fakePinger{err: errors.New("connection refused")}, http.StatusServiceUnavailable},
+		{"no pinger configured", nil, http.StatusServiceUnavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			HealthCheck(tt.pinger)(rr, httptest.NewRequest(http.MethodGet, "/health", nil))
+			if rr.Code != tt.want {
+				t.Errorf("HealthCheck status = %d, want %d (body=%s)", rr.Code, tt.want, rr.Body.String())
+			}
+		})
+	}
+}
+
+func TestCSVSafeCell(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"normal", "normal"},
+		{"", ""},
+		{"=cmd|' /C calc'!A0", "'=cmd|' /C calc'!A0"},
+		{"+2+2", "'+2+2"},
+		{"-5", "'-5"},
+		{"@SUM(A1:A9)", "'@SUM(A1:A9)"},
+		{" =cmd", "' =cmd"},
+		{"\t=cmd", "'\t=cmd"},
+	}
+	for _, tt := range tests {
+		if got := csvSafeCell(tt.in); got != tt.want {
+			t.Errorf("csvSafeCell(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestParseLimit(t *testing.T) {
+	tests := []struct {
+		raw     string
+		def     int
+		max     int
+		want    int
+	}{
+		{"", 100, 1000, 100},
+		{"250", 100, 1000, 250},
+		{"1000000", 100, 1000, 1000},
+		{"0", 100, 1000, 100},
+		{"-5", 100, 1000, 100},
+		{"abc", 50, 200, 50},
+		{"999", 50, 200, 200},
+	}
+	for _, tt := range tests {
+		if got := parseLimit(tt.raw, tt.def, tt.max); got != tt.want {
+			t.Errorf("parseLimit(%q,%d,%d) = %d, want %d", tt.raw, tt.def, tt.max, got, tt.want)
+		}
+	}
+}
+
+func strptr(s string) *string { return &s }
+
+func TestMergeProfileUpdate(t *testing.T) {
+	cur := &models.User{FullName: "Old Name", Email: "old@example.com"}
+	tests := []struct {
+		name     string
+		req      models.UpdateProfileRequest
+		wantFull string
+		wantMail string
+		wantErr  bool
+	}{
+		{"both omitted keep current", models.UpdateProfileRequest{}, "Old Name", "old@example.com", false},
+		{"full_name only", models.UpdateProfileRequest{FullName: strptr("New Name")}, "New Name", "old@example.com", false},
+		{"email only", models.UpdateProfileRequest{Email: strptr("new@example.com")}, "Old Name", "new@example.com", false},
+		{"empty email rejected", models.UpdateProfileRequest{Email: strptr("")}, "", "", true},
+		{"email without at rejected", models.UpdateProfileRequest{Email: strptr("notanemail")}, "", "", true},
+		{"empty full_name allowed (explicit clear)", models.UpdateProfileRequest{FullName: strptr("")}, "", "old@example.com", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			full, mail, errMsg := mergeProfileUpdate(tt.req, cur)
+			if tt.wantErr {
+				if errMsg == "" {
+					t.Errorf("expected validation error, got full=%q mail=%q", full, mail)
+				}
+				return
+			}
+			if errMsg != "" {
+				t.Fatalf("unexpected validation error: %s", errMsg)
+			}
+			if full != tt.wantFull || mail != tt.wantMail {
+				t.Errorf("mergeProfileUpdate = (%q,%q), want (%q,%q)", full, mail, tt.wantFull, tt.wantMail)
 			}
 		})
 	}

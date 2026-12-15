@@ -134,9 +134,11 @@ type RegisterRequest struct {
 }
 
 type UpdateProfileRequest struct {
-	FullName string `json:"full_name"`
-	Email    string `json:"email"`
-	Password string `json:"password,omitempty"`
+	// Pointer fields distinguish "omitted" (keep current value) from
+	// "explicitly set", so partial updates cannot blank the other fields.
+	FullName *string `json:"full_name,omitempty"`
+	Email    *string `json:"email,omitempty"`
+	Password string  `json:"password,omitempty"`
 }
 
 type AuthResponse struct {

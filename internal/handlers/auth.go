@@ -4,8 +4,10 @@ import (
 	crypto_rand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/ifauze/visiobin/internal/middleware"
@@ -280,6 +282,26 @@ func (h *AuthHandler) UpdateFCMToken(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// mergeProfileUpdate applies partial-update semantics: nil fields keep the
+// current values, provided fields replace them (email must stay valid).
+func mergeProfileUpdate(req models.UpdateProfileRequest, cur *models.User) (fullName, email, validationMsg string) {
+	fullName = cur.FullName
+	email = cur.Email
+	if req.FullName != nil {
+		fullName = *req.FullName
+	}
+	if req.Email != nil {
+		email = strings.TrimSpace(*req.Email)
+		if email == "" {
+			return "", "", "email must not be empty"
+		}
+		if !strings.Contains(email, "@") {
+			return "", "", "invalid email"
+		}
+	}
+	return fullName, email, ""
+}
+
 func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetUserClaims(r)
 	if claims == nil {
@@ -315,7 +337,22 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		passwordHash = string(hash)
 	}
 
-	if err := h.userRepo.UpdateProfile(r.Context(), claims.UserID, req.FullName, req.Email, passwordHash); err != nil {
+	currentUser, err := h.userRepo.GetByID(r.Context(), claims.UserID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, models.APIResponse{
+			Success: false, Message: "Failed to fetch user",
+		})
+		return
+	}
+	fullName, email, validationMsg := mergeProfileUpdate(req, currentUser)
+	if validationMsg != "" {
+		writeJSON(w, http.StatusBadRequest, models.APIResponse{
+			Success: false, Message: validationMsg,
+		})
+		return
+	}
+
+	if err := h.userRepo.UpdateProfile(r.Context(), claims.UserID, fullName, email, passwordHash); err != nil {
 		writeJSON(w, http.StatusInternalServerError, models.APIResponse{
 			Success: false, Message: "Failed to update profile",
 		})
@@ -367,9 +404,11 @@ func (h *AuthHandler) UpdateUserRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.userRepo.UpdateRole(r.Context(), id, body.Role); err != nil {
-		writeJSON(w, http.StatusInternalServerError, models.APIResponse{
-			Success: false, Message: "Failed to update user role",
-		})
+		status, msg := http.StatusInternalServerError, "Failed to update user role"
+		if errors.Is(err, repository.ErrNotFound) {
+			status, msg = http.StatusNotFound, "User not found"
+		}
+		writeJSON(w, status, models.APIResponse{Success: false, Message: msg})
 		return
 	}
 
@@ -410,9 +449,11 @@ func (h *AuthHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.userRepo.Delete(r.Context(), id); err != nil {
-		writeJSON(w, http.StatusInternalServerError, models.APIResponse{
-			Success: false, Message: "Failed to delete user",
-		})
+		status, msg := http.StatusInternalServerError, "Failed to delete user"
+		if errors.Is(err, repository.ErrNotFound) {
+			status, msg = http.StatusNotFound, "User not found"
+		}
+		writeJSON(w, status, models.APIResponse{Success: false, Message: msg})
 		return
 	}
 

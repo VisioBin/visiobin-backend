@@ -19,6 +19,7 @@ func Setup(
 	chatHandler *handlers.ChatHandler,
 	binRepo *repository.BinRepository,
 	userRepo *repository.UserRepository,
+	dbPinger handlers.HealthPinger,
 	jwtSecret string,
 	broadcaster *services.Broadcaster,
 	allowedOrigins []string,
@@ -38,7 +39,7 @@ func Setup(
 	// Cap request bodies globally (all API payloads here are small JSON).
 	r.Use(chimw.RequestSize(1 << 20))
 
-	r.Get("/health", handlers.HealthCheck)
+	r.Get("/health", handlers.HealthCheck(dbPinger))
 	r.Get("/ws", broadcaster.ServeWS)
 
 	// Throttle credential endpoints per IP (brute-force / stuffing guard).

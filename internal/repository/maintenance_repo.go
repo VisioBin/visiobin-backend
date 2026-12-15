@@ -96,9 +96,12 @@ func (r *MaintenanceRepository) GetAll(ctx context.Context, binID string, limit,
 }
 
 func (r *MaintenanceRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.pool.Exec(ctx, "DELETE FROM maintenance_logs WHERE id = $1", id)
+	tag, err := r.pool.Exec(ctx, "DELETE FROM maintenance_logs WHERE id = $1", id)
 	if err != nil {
 		return fmt.Errorf("delete maintenance log: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: delete maintenance log %d", ErrNotFound, id)
 	}
 	return nil
 }
