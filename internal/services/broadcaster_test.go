@@ -110,3 +110,29 @@ func TestServeWSRejectsUnauthenticatedHandshake(t *testing.T) {
 	}
 	conn.Close()
 }
+
+func TestOriginAllowed(t *testing.T) {
+	allowed := []string{"http://localhost:3000", "http://10.33.69.25"}
+	tests := []struct {
+		name   string
+		origin string
+		want   bool
+	}{
+		{"no origin header (non-browser client)", "", true},
+		{"configured localhost origin", "http://localhost:3000", true},
+		{"localhost any port (dev)", "http://localhost:5173", true},
+		{"127.0.0.1 dev", "http://127.0.0.1:3000", true},
+		{"configured LAN host with any port", "http://10.33.69.25:3000", true},
+		{"evil origin", "https://evil.example.com", false},
+		{"unconfigured LAN host", "http://192.168.1.50:3000", false},
+		{"scheme mismatch on configured host", "https://10.33.69.25:3000", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := originAllowed(tt.origin, allowed); got != tt.want {
+				t.Errorf("originAllowed(%q) = %v, want %v", tt.origin, got, tt.want)
+			}
+		})
+	}
+}

@@ -1,0 +1,4 @@
+.env
+.env.local
+.git
+firebase-service-account.json

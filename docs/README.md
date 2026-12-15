@@ -76,7 +76,7 @@ GET  /api/v1/classifications/export   Export CSV (JWT)
 GET  /ws                              WebSocket realtime (JWT)
 ```
 
-> 📄 Dokumentasi lengkap ada di root [`README.md`](../README.md#-api-reference)
+> 📄 Dokumentasi lengkap ada di [`openapi.yaml`](openapi.yaml) pada folder ini.
 
 ## Format Telemetry dari ESP32
 
