@@ -73,11 +73,17 @@ func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		msg.SenderRole = user.Role
 	}
 
-	// Broadcast via WebSocket
-	h.broadcaster.Broadcast(map[string]interface{}{
+	// Broadcast via WebSocket: general chat goes to all authenticated
+	// clients; a DM goes only to sender (echo) and recipient.
+	payload := map[string]interface{}{
 		"event": "chat_message",
 		"data":  msg,
-	})
+	}
+	if req.RecipientID != nil && *req.RecipientID != "" {
+		h.broadcaster.BroadcastToUsers(payload, userID, *req.RecipientID)
+	} else {
+		h.broadcaster.Broadcast(payload)
+	}
 
 	// Send Push Notification
 	go h.notifSvc.NotifyChatMessage(context.Background(), h.userRepo, msg.SenderName, msg.Content, req.RecipientID)

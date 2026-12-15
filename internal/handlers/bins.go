@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/ifauze/visiobin/internal/middleware"
 	"github.com/ifauze/visiobin/internal/models"
 	"github.com/ifauze/visiobin/internal/repository"
 	"github.com/ifauze/visiobin/internal/services"
@@ -43,6 +44,24 @@ func NewBinHandler(
 
 // --- Bin Management ---
 
+// canExposeBinAPIKey reports whether the caller may see a bin's device
+// api_key in a response. Only staff who provision devices need it; guest and
+// other read-only roles must never receive credentials they could replay.
+func canExposeBinAPIKey(r *http.Request) bool {
+	claims := middleware.GetUserClaims(r)
+	if claims == nil {
+		return false
+	}
+	return claims.Role == "admin" || claims.Role == "technician"
+}
+
+// binMatchesAuthenticatedBin binds an ingest request to the bin that owns
+// the API key presented by APIKeyAuth. Fails closed when no bin is in context.
+func binMatchesAuthenticatedBin(r *http.Request, binID string) bool {
+	bin, ok := r.Context().Value(middleware.BinContextKey).(*models.Bin)
+	return ok && bin != nil && bin.ID != "" && bin.ID == binID
+}
+
 func (h *BinHandler) ListBins(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -67,6 +86,12 @@ func (h *BinHandler) ListBins(w http.ResponseWriter, r *http.Request) {
 		bins = []models.Bin{}
 	}
 
+	if !canExposeBinAPIKey(r) {
+		for i := range bins {
+			bins[i].ApiKey = ""
+		}
+	}
+
 	writeJSON(w, http.StatusOK, models.PaginatedResponse{
 		Success: true, Data: bins, Page: page, Limit: limit, Total: total,
 	})
@@ -80,6 +105,10 @@ func (h *BinHandler) GetBin(w http.ResponseWriter, r *http.Request) {
 			Success: false, Message: "Bin not found",
 		})
 		return
+	}
+
+	if !canExposeBinAPIKey(r) {
+		bin.ApiKey = ""
 	}
 
 	writeJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: bin})
@@ -166,6 +195,13 @@ func (h *BinHandler) IngestTelemetry(w http.ResponseWriter, r *http.Request) {
 	if req.BinID == "" {
 		writeJSON(w, http.StatusBadRequest, models.APIResponse{
 			Success: false, Message: "bin_id is required",
+		})
+		return
+	}
+
+	if !binMatchesAuthenticatedBin(r, req.BinID) {
+		writeJSON(w, http.StatusForbidden, models.APIResponse{
+			Success: false, Message: "bin_id does not match authenticated API key",
 		})
 		return
 	}
@@ -307,6 +343,13 @@ func (h *BinHandler) LogClassification(w http.ResponseWriter, r *http.Request) {
 	if req.BinID == "" || req.PredictedClass == "" {
 		writeJSON(w, http.StatusBadRequest, models.APIResponse{
 			Success: false, Message: "bin_id and predicted_class are required",
+		})
+		return
+	}
+
+	if !binMatchesAuthenticatedBin(r, req.BinID) {
+		writeJSON(w, http.StatusForbidden, models.APIResponse{
+			Success: false, Message: "bin_id does not match authenticated API key",
 		})
 		return
 	}
