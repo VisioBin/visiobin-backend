@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/ifauze/visiobin/internal/models"
@@ -16,6 +17,7 @@ type ForecastService struct {
 	binRepo       *repository.BinRepository
 	userRepo      *repository.UserRepository
 	notifSvc      *NotificationService
+	broadcaster   *Broadcaster
 }
 
 func NewForecastService(
@@ -23,12 +25,14 @@ func NewForecastService(
 	br *repository.BinRepository,
 	ur *repository.UserRepository,
 	ns *NotificationService,
+	bc *Broadcaster,
 ) *ForecastService {
 	return &ForecastService{
 		telemetryRepo: tr,
 		binRepo:       br,
 		userRepo:      ur,
 		notifSvc:      ns,
+		broadcaster:   bc,
 	}
 }
 
@@ -140,11 +144,13 @@ func (s *ForecastService) CheckThresholds(ctx context.Context, reading *models.S
 	if reading.GasAmoniaPpm != nil {
 		gas := *reading.GasAmoniaPpm
 		if gas >= 50 {
-			s.createAlert(ctx, alertRepo, reading.BinID, "gas_critical", "Kadar amonia TINGGI (>50 ppm)! Sampah organik membusuk.", "critical")
-			s.notifSvc.NotifyGasAlert(ctx, reading.BinID, binName, location, gas)
+			if s.createAlert(ctx, alertRepo, reading.BinID, "gas_critical", "Kadar amonia TINGGI (>50 ppm)! Sampah organik membusuk.", "critical") {
+				s.notifSvc.NotifyGasAlert(ctx, reading.BinID, binName, location, gas)
+			}
 		} else if gas >= 25 {
-			s.createAlert(ctx, alertRepo, reading.BinID, "gas_warning", "Kadar amonia meningkat (>25 ppm)", "warning")
-			s.notifSvc.NotifyGasAlert(ctx, reading.BinID, binName, location, gas)
+			if s.createAlert(ctx, alertRepo, reading.BinID, "gas_warning", "Kadar amonia meningkat (>25 ppm)", "warning") {
+				s.notifSvc.NotifyGasAlert(ctx, reading.BinID, binName, location, gas)
+			}
 		}
 	}
 }
@@ -155,24 +161,44 @@ func (s *ForecastService) checkVolume(ctx context.Context, alertRepo *repository
 	}
 
 	vol := *volPtr
+	// The stored alert_type carries the compartment so dedupe is per
+	// compartment: a full organic side must not suppress the inorganic
+	// side's alert (they share the generic volume_* families).
+	compartment := strings.ToLower(label)
 	if vol >= 95 {
 		msg := fmt.Sprintf("Kompartemen %s hampir penuh (>95%%)!", label)
-		s.createAlert(ctx, alertRepo, binID, "volume_critical", msg, "critical")
-		s.notifSvc.NotifyVolumeAlert(ctx, s.userRepo, binID, binName, location, "volume_critical", "critical", vol)
+		alertType := "volume_critical_" + compartment
+		if s.createAlert(ctx, alertRepo, binID, alertType, msg, "critical") {
+			s.notifSvc.NotifyVolumeAlert(ctx, s.userRepo, binID, binName, location, alertType, "critical", vol)
+		}
 	} else if vol >= 80 {
 		msg := fmt.Sprintf("Volume kompartemen %s melebihi 80%%", label)
-		s.createAlert(ctx, alertRepo, binID, "volume_high", msg, "warning")
-		s.notifSvc.NotifyVolumeAlert(ctx, s.userRepo, binID, binName, location, "volume_high", "warning", vol)
+		alertType := "volume_high_" + compartment
+		if s.createAlert(ctx, alertRepo, binID, alertType, msg, "warning") {
+			s.notifSvc.NotifyVolumeAlert(ctx, s.userRepo, binID, binName, location, alertType, "warning", vol)
+		}
 	}
 }
 
-func (s *ForecastService) createAlert(ctx context.Context, alertRepo *repository.AlertRepository, binID, alertType, message, severity string) {
-	// Deduplicate: skip if same alert type for same bin exists unread within 15 minutes
+// createAlert stores an alert unless an unread one with the same type for
+// the same bin exists within 15 minutes. It reports whether a row was
+// actually created so callers only push-notify (and dashboards only toast)
+// for new alerts, never for every telemetry reading past the threshold.
+func (s *ForecastService) createAlert(ctx context.Context, alertRepo *repository.AlertRepository, binID, alertType, message, severity string) bool {
 	if exists, err := alertRepo.HasRecentUnread(ctx, binID, alertType, 15); err == nil && exists {
-		return
+		return false
 	}
-	if _, err := alertRepo.Create(ctx, binID, alertType, message, severity); err != nil {
+	alert, err := alertRepo.Create(ctx, binID, alertType, message, severity)
+	if err != nil {
 		log.Printf("Alert Error [%s]: %v", alertType, err)
+		return false
 	}
+	if s.broadcaster != nil {
+		s.broadcaster.Broadcast(map[string]interface{}{
+			"event": "alert_created",
+			"data":  alert,
+		})
+	}
+	return true
 }
 

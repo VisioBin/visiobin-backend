@@ -98,7 +98,7 @@ func (r *AlertRepository) HasRecentUnread(ctx context.Context, binID, alertType 
 			WHERE bin_id = $1 
 			  AND alert_type = $2 
 			  AND is_read = FALSE 
-			  AND created_at > NOW() - ($3 || ' minutes')::interval
+			  AND created_at > NOW() - make_interval(mins => $3)
 		)
 	`
 	var exists bool

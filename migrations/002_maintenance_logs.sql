@@ -13,5 +13,5 @@ CREATE TABLE IF NOT EXISTS maintenance_logs (
     performed_at    TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
-CREATE INDEX idx_maintenance_logs_bin_id ON maintenance_logs(bin_id);
-CREATE INDEX idx_maintenance_logs_performed_at ON maintenance_logs(performed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_maintenance_logs_bin_id ON maintenance_logs(bin_id);
+CREATE INDEX IF NOT EXISTS idx_maintenance_logs_performed_at ON maintenance_logs(performed_at DESC);

@@ -56,16 +56,18 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		&summary.InorganicCountToday,
 	)
 
-	// Environmental Impact estimates based on sensor weights
+	// Environmental Impact estimates based on CURRENT bin weights: only the
+	// latest reading per bin counts. Summing every reading would count the
+	// same physical waste once per telemetry report.
 	const impactQuery = `
-		SELECT 
-			COALESCE(SUM(weight_organic_kg), 0) * 0.8 as compost,
-			COALESCE(SUM(weight_inorganic_kg), 0) * 0.5 as co2
+		SELECT
+			COALESCE(SUM(latest.weight_organic_kg), 0) * 0.8 as compost,
+			COALESCE(SUM(latest.weight_inorganic_kg), 0) * 0.5 as co2
 		FROM (
-			SELECT bin_id, weight_organic_kg, weight_inorganic_kg, recorded_at
+			SELECT DISTINCT ON (bin_id) bin_id, weight_organic_kg, weight_inorganic_kg
 			FROM sensor_readings
-			WHERE recorded_at > NOW() - INTERVAL '30 days'
-		) recent
+			ORDER BY bin_id, recorded_at DESC
+		) latest
 	`
 	s.pool.QueryRow(ctx, impactQuery).Scan(&summary.TotalCompost, &summary.TotalCO2)
 
@@ -112,10 +114,19 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		}
 	}
 
-	// Overall Distribution
+	// Overall Distribution: all-time counts. Using today's counts here
+	// mislabels a today-only snapshot as the overall distribution.
+	var totalOrganicAllTime, totalInorganicAllTime int
+	s.pool.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE predicted_class = 'organic'),
+			COUNT(*) FILTER (WHERE predicted_class = 'inorganic')
+		FROM classification_logs
+	`).Scan(&totalOrganicAllTime, &totalInorganicAllTime)
+
 	summary.Distribution = []models.ClassificationDist{
-		{Name: "Organik", Value: summary.OrganicCountToday, Color: "var(--brand-organic)"},
-		{Name: "Anorganik", Value: summary.InorganicCountToday, Color: "var(--brand-inorganic)"},
+		{Name: "Organik", Value: totalOrganicAllTime, Color: "var(--brand-organic)"},
+		{Name: "Anorganik", Value: totalInorganicAllTime, Color: "var(--brand-inorganic)"},
 	}
 
 	// Processing History (Last 24 Hours)
