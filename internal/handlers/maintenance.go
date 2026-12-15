@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -93,9 +94,11 @@ func (h *MaintenanceHandler) DeleteLog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.maintRepo.Delete(r.Context(), id); err != nil {
-		writeJSON(w, http.StatusInternalServerError, models.APIResponse{
-			Success: false, Message: "Failed to delete maintenance log",
-		})
+		status, msg := http.StatusInternalServerError, "Failed to delete maintenance log"
+		if errors.Is(err, repository.ErrNotFound) {
+			status, msg = http.StatusNotFound, "Maintenance log not found"
+		}
+		writeJSON(w, status, models.APIResponse{Success: false, Message: msg})
 		return
 	}
 

@@ -61,7 +61,7 @@ func main() {
 	chatHandler := handlers.NewChatHandler(chatRepo, userRepo, broadcaster, notifSvc)
 
 
-	r := router.Setup(authHandler, binHandler, maintHandler, chatHandler, binRepo, userRepo, cfg.JWTSecret, broadcaster, cfg.AllowedOrigins)
+	r := router.Setup(authHandler, binHandler, maintHandler, chatHandler, binRepo, userRepo, db.Pool, cfg.JWTSecret, broadcaster, cfg.AllowedOrigins)
 
 
 	// Background Worker: Heartbeat & Data Retention

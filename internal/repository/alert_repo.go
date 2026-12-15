@@ -76,9 +76,12 @@ func (r *AlertRepository) GetAll(ctx context.Context, limit, offset int, unreadO
 }
 
 func (r *AlertRepository) MarkAsRead(ctx context.Context, id int64) error {
-	_, err := r.pool.Exec(ctx, "UPDATE alerts SET is_read = TRUE WHERE id = $1", id)
+	tag, err := r.pool.Exec(ctx, "UPDATE alerts SET is_read = TRUE WHERE id = $1", id)
 	if err != nil {
 		return fmt.Errorf("mark alert read: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: mark alert %d read", ErrNotFound, id)
 	}
 	return nil
 }

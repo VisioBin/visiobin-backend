@@ -2,8 +2,11 @@ package handlers
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -172,9 +175,11 @@ func (h *BinHandler) UpdateBin(w http.ResponseWriter, r *http.Request) {
 func (h *BinHandler) DeleteBin(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if err := h.binRepo.Delete(r.Context(), id); err != nil {
-		writeJSON(w, http.StatusInternalServerError, models.APIResponse{
-			Success: false, Message: "Failed to delete bin",
-		})
+		status, msg := http.StatusInternalServerError, "Failed to delete bin"
+		if errors.Is(err, repository.ErrNotFound) {
+			status, msg = http.StatusNotFound, "Bin not found"
+		}
+		writeJSON(w, status, models.APIResponse{Success: false, Message: msg})
 		return
 	}
 
@@ -256,10 +261,7 @@ func (h *BinHandler) IngestTelemetry(w http.ResponseWriter, r *http.Request) {
 func (h *BinHandler) GetSensorHistory(w http.ResponseWriter, r *http.Request) {
 	binID := chi.URLParam(r, "id")
 
-	limit := 100
-	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
-		limit = l
-	}
+	limit := parseLimit(r.URL.Query().Get("limit"), 100, 1000)
 
 	from := time.Now().Add(-24 * time.Hour)
 	to := time.Now()
@@ -399,22 +401,44 @@ func (h *BinHandler) ExportClassifications(w http.ResponseWriter, r *http.Reques
 	}
 	defer rows.Close()
 
-	w.Header().Set("Content-Type", "text/csv")
-	w.Header().Set("Content-Disposition", "attachment;filename=visiobin_report.csv")
-
-	w.Write([]byte("ID,Bin Name,Class,Confidence,Inference(ms),Timestamp\n"))
-
+	// Buffer all records first so a scan/iteration error can still return
+	// a clean 500 instead of a silently truncated CSV. Cells are passed
+	// through csvSafeCell to neutralize spreadsheet formula injection.
+	records := [][]string{{"ID", "Bin Name", "Class", "Confidence", "Inference(ms)", "Timestamp"}}
 	for rows.Next() {
 		var id, binName, class string
 		var conf float64
 		var infer int
 		var createdAt time.Time
-		if err := rows.Scan(&id, &binName, &class, &conf, &infer, &createdAt); err == nil {
-			line := fmt.Sprintf("%s,%s,%s,%.2f,%d,%s\n",
-				id, binName, class, conf, infer, createdAt.Format(time.RFC3339))
-			w.Write([]byte(line))
+		if err := rows.Scan(&id, &binName, &class, &conf, &infer, &createdAt); err != nil {
+			slog.Error("ExportClassifications scan", "error", err)
+			http.Error(w, "Failed to fetch logs", http.StatusInternalServerError)
+			return
 		}
+		records = append(records, []string{
+			csvSafeCell(id),
+			csvSafeCell(binName),
+			csvSafeCell(class),
+			csvSafeCell(fmt.Sprintf("%.2f", conf)),
+			csvSafeCell(fmt.Sprintf("%d", infer)),
+			csvSafeCell(createdAt.Format(time.RFC3339)),
+		})
 	}
+	if err := rows.Err(); err != nil {
+		slog.Error("ExportClassifications rows", "error", err)
+		http.Error(w, "Failed to fetch logs", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/csv")
+	w.Header().Set("Content-Disposition", "attachment;filename=visiobin_report.csv")
+
+	cw := csv.NewWriter(w)
+	if err := cw.WriteAll(records); err != nil {
+		slog.Error("ExportClassifications write", "error", err)
+		return
+	}
+	cw.Flush()
 }
 
 func (h *BinHandler) ListClassifications(w http.ResponseWriter, r *http.Request) {
@@ -490,9 +514,11 @@ func (h *BinHandler) MarkAlertRead(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.alertRepo.MarkAsRead(r.Context(), id); err != nil {
-		writeJSON(w, http.StatusInternalServerError, models.APIResponse{
-			Success: false, Message: "Failed to mark alert as read",
-		})
+		status, msg := http.StatusInternalServerError, "Failed to mark alert as read"
+		if errors.Is(err, repository.ErrNotFound) {
+			status, msg = http.StatusNotFound, "Alert not found"
+		}
+		writeJSON(w, status, models.APIResponse{Success: false, Message: msg})
 		return
 	}
 
