@@ -270,6 +270,14 @@ func (h *AuthHandler) UpdateFCMToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Register the device token in the multi-device table first (this is
+	// what sends read), then mirror it into the legacy column.
+	if err := h.userRepo.RegisterFCMToken(r.Context(), claims.UserID, body.FCMToken); err != nil {
+		writeJSON(w, http.StatusInternalServerError, models.APIResponse{
+			Success: false, Message: "Failed to update FCM token",
+		})
+		return
+	}
 	if err := h.userRepo.UpdateFCMToken(r.Context(), claims.UserID, body.FCMToken); err != nil {
 		writeJSON(w, http.StatusInternalServerError, models.APIResponse{
 			Success: false, Message: "Failed to update FCM token",

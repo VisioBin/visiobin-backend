@@ -2,9 +2,11 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/ifauze/visiobin/internal/models"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -134,15 +136,59 @@ func (r *UserRepository) GetOperators(ctx context.Context) ([]models.User, error
 	return users, nil
 }
 
+// RegisterFCMToken upserts a device token for a user. A token belongs to
+// exactly one user at a time: re-registering it from another account moves
+// it (device handed over / reinstalled app).
+func (r *UserRepository) RegisterFCMToken(ctx context.Context, userID, token string) error {
+	query := `
+		INSERT INTO fcm_tokens (token, user_id)
+		VALUES ($1, $2)
+		ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, updated_at = NOW()
+	`
+	if _, err := r.pool.Exec(ctx, query, token, userID); err != nil {
+		return fmt.Errorf("register fcm token: %w", err)
+	}
+	return nil
+}
+
+// GetFCMTokensByUser returns every registered device token for a user.
+func (r *UserRepository) GetFCMTokensByUser(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.pool.Query(ctx, "SELECT token FROM fcm_tokens WHERE user_id = $1 ORDER BY updated_at DESC", userID)
+	if err != nil {
+		return nil, fmt.Errorf("get user fcm tokens: %w", err)
+	}
+	defer rows.Close()
+
+	var tokens []string
+	for rows.Next() {
+		var token string
+		if err := rows.Scan(&token); err != nil {
+			return nil, fmt.Errorf("scan user fcm token: %w", err)
+		}
+		tokens = append(tokens, token)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("user fcm tokens rows: %w", err)
+	}
+	return tokens, nil
+}
+
+// DeleteFCMToken removes a stale token (unregistered at FCM).
+func (r *UserRepository) DeleteFCMToken(ctx context.Context, token string) error {
+	if _, err := r.pool.Exec(ctx, "DELETE FROM fcm_tokens WHERE token = $1", token); err != nil {
+		return fmt.Errorf("delete fcm token: %w", err)
+	}
+	return nil
+}
+
 // GetAllFCMTokens mengembalikan semua FCM token dari operator dan admin yang terdaftar.
 // Digunakan oleh NotificationService untuk broadcast alert ke semua petugas.
 func (r *UserRepository) GetAllFCMTokens(ctx context.Context) ([]string, error) {
 	query := `
-		SELECT fcm_token
-		FROM users 
-		WHERE role IN ('operator', 'admin', 'technician') 
-		  AND fcm_token IS NOT NULL 
-		  AND fcm_token != ''
+		SELECT t.token
+		FROM fcm_tokens t
+		JOIN users u ON u.id = t.user_id
+		WHERE u.role IN ('operator', 'admin', 'technician')
 	`
 
 	rows, err := r.pool.Query(ctx, query)
@@ -168,13 +214,21 @@ func (r *UserRepository) GetAllFCMTokens(ctx context.Context) ([]string, error) 
 }
 
 func (r *UserRepository) GetFCMToken(ctx context.Context, userID string) (string, error) {
-	query := "SELECT fcm_token FROM users WHERE id = $1"
+	// Authoritative per-device table first.
 	var token string
-	err := r.pool.QueryRow(ctx, query, userID).Scan(&token)
-	if err != nil {
+	err := r.pool.QueryRow(ctx, "SELECT token FROM fcm_tokens WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1", userID).Scan(&token)
+	if err == nil {
+		return token, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	return token, nil
+	// Fallback: legacy single-token column (not yet backfilled).
+	var legacy string
+	if err := r.pool.QueryRow(ctx, "SELECT COALESCE(fcm_token, '') FROM users WHERE id = $1", userID).Scan(&legacy); err != nil {
+		return "", err
+	}
+	return legacy, nil
 }
 
 func (r *UserRepository) Delete(ctx context.Context, id string) error {
