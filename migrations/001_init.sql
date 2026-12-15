@@ -36,9 +36,9 @@ CREATE TABLE IF NOT EXISTS sensor_readings (
     recorded_at             TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
-CREATE INDEX idx_sensor_readings_bin_id ON sensor_readings(bin_id);
-CREATE INDEX idx_sensor_readings_recorded_at ON sensor_readings(recorded_at DESC);
-CREATE INDEX idx_sensor_readings_bin_time ON sensor_readings(bin_id, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sensor_readings_bin_id ON sensor_readings(bin_id);
+CREATE INDEX IF NOT EXISTS idx_sensor_readings_recorded_at ON sensor_readings(recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sensor_readings_bin_time ON sensor_readings(bin_id, recorded_at DESC);
 
 -- ============================================
 -- TABEL: classification_logs (History Klasifikasi AI)
@@ -52,8 +52,8 @@ CREATE TABLE IF NOT EXISTS classification_logs (
     classified_at       TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
-CREATE INDEX idx_classification_logs_bin_id ON classification_logs(bin_id);
-CREATE INDEX idx_classification_logs_classified_at ON classification_logs(classified_at DESC);
+CREATE INDEX IF NOT EXISTS idx_classification_logs_bin_id ON classification_logs(bin_id);
+CREATE INDEX IF NOT EXISTS idx_classification_logs_classified_at ON classification_logs(classified_at DESC);
 
 -- ============================================
 -- TABEL: alerts (Notifikasi & Peringatan)
@@ -68,9 +68,9 @@ CREATE TABLE IF NOT EXISTS alerts (
     created_at  TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
-CREATE INDEX idx_alerts_bin_id ON alerts(bin_id);
-CREATE INDEX idx_alerts_is_read ON alerts(is_read);
-CREATE INDEX idx_alerts_created_at ON alerts(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_alerts_bin_id ON alerts(bin_id);
+CREATE INDEX IF NOT EXISTS idx_alerts_is_read ON alerts(is_read);
+CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts(created_at DESC);
 
 -- ============================================
 -- TABEL: users (Admin & Petugas Operasional)
@@ -101,6 +101,5 @@ VALUES (
 ) ON CONFLICT (username) DO NOTHING;
 
   INSERT INTO bins (name, location, latitude, longitude, max_volume_cm, max_weight_kg, status)
-  VALUES
-      ('VisioBin Utama Gedung Q', 'Gedung Q JTIK PNJ', -6.372212073791622, 106.82405843064423, 50.0, 20.0, 'active')
-  ON CONFLICT DO NOTHING;
+  SELECT 'VisioBin Utama Gedung Q', 'Gedung Q JTIK PNJ', -6.372212073791622, 106.82405843064423, 50.0, 20.0, 'active'
+  WHERE NOT EXISTS (SELECT 1 FROM bins WHERE name = 'VisioBin Utama Gedung Q');

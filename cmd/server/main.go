@@ -45,11 +45,11 @@ func main() {
 
 	// Service Layer
 	notifSvc    := services.NewNotificationService()
-	forecastSvc := services.NewForecastService(telemetryRepo, binRepo, userRepo, notifSvc)
-	dashboardSvc := services.NewDashboardService(db.Pool)
 	broadcaster := services.NewBroadcaster()
 	broadcaster.SetJWTSecret(cfg.JWTSecret)
 	go broadcaster.Run()
+	forecastSvc := services.NewForecastService(telemetryRepo, binRepo, userRepo, notifSvc, broadcaster)
+	dashboardSvc := services.NewDashboardService(db.Pool)
 
 	slog.Info("Service layer initialized")
 

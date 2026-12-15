@@ -1,5 +1,5 @@
 -- Migration: Add Chat System
-CREATE TABLE chat_messages (
+CREATE TABLE IF NOT EXISTS chat_messages (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     content TEXT NOT NULL,
@@ -7,4 +7,4 @@ CREATE TABLE chat_messages (
 );
 
 -- Index for faster retrieval
-CREATE INDEX idx_chat_created_at ON chat_messages(created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_created_at ON chat_messages(created_at);

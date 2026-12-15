@@ -44,9 +44,12 @@ func Connect(databaseURL string) (*DB, error) {
 	
 	db := &DB{Pool: pool}
 	
-	// Auto-run migrations if directory exists
+	// Run migrations before serving traffic. A partially applied schema
+	// must fail startup: continuing would serve requests against missing
+	// or half-migrated tables and hide the real error until runtime 500s.
 	if err := db.RunMigrations(); err != nil {
-		log.Printf("⚠️ Migration warning: %v", err)
+		pool.Close()
+		return nil, fmt.Errorf("run migrations: %w", err)
 	}
 
 	return db, nil
