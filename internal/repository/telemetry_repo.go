@@ -121,6 +121,10 @@ func (r *TelemetryRepository) GetClassifications(ctx context.Context, binID stri
 		logs = append(logs, cl)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("classifications rows: %w", err)
+	}
+
 	return logs, total, nil
 }
 
@@ -154,13 +158,18 @@ func (r *TelemetryRepository) GetForecastData(ctx context.Context, binID string,
 		}
 		readings = append(readings, sr)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("forecast readings rows: %w", err)
+	}
 
 	return readings, nil
 }
 
 func (r *TelemetryRepository) GetGlobalHistory(ctx context.Context, limit, offset int) ([]models.SensorReading, int, error) {
 	var total int
-	r.pool.QueryRow(ctx, "SELECT COUNT(*) FROM sensor_readings").Scan(&total)
+	if err := r.pool.QueryRow(ctx, "SELECT COUNT(*) FROM sensor_readings").Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count sensor readings: %w", err)
+	}
 
 	rows, err := r.pool.Query(ctx, `
 		SELECT sr.id, sr.bin_id, sr.volume_organic_pct, sr.volume_inorganic_pct, 
@@ -188,6 +197,9 @@ func (r *TelemetryRepository) GetGlobalHistory(ctx context.Context, limit, offse
 			return nil, 0, err
 		}
 		readings = append(readings, sr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("global history rows: %w", err)
 	}
 
 	return readings, total, nil

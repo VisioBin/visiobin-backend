@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -38,10 +39,7 @@ func Load() (*Config, error) {
 		dbName := requireEnv("DB_NAME")
 		dbSSLMode := requireEnv("DB_SSLMODE")
 
-		databaseURL = fmt.Sprintf(
-			"postgres://%s:%s@%s:%s/%s?sslmode=%s",
-			dbUser, dbPassword, dbHost, dbPort, dbName, dbSSLMode,
-		)
+		databaseURL = buildDatabaseURL(dbUser, dbPassword, dbHost, dbPort, dbName, dbSSLMode)
 	}
 
 	// Reject well-known placeholder DB passwords (docker-compose examples
@@ -81,6 +79,20 @@ func Load() (*Config, error) {
 	}
 
 	return conf, nil
+}
+
+// buildDatabaseURL builds a postgres URL with proper userinfo encoding so
+// passwords containing @, /, : etc. survive parsing (the previous Sprintf
+// construction mis-parsed such passwords).
+func buildDatabaseURL(user, password, host, port, name, sslmode string) string {
+	u := &url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(user, password),
+		Host:     net.JoinHostPort(host, port),
+		Path:     "/" + name,
+		RawQuery: url.Values{"sslmode": {sslmode}}.Encode(),
+	}
+	return u.String()
 }
 
 // validateDBPassword rejects well-known placeholder database passwords.

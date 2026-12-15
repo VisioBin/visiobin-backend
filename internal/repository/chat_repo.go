@@ -81,6 +81,10 @@ func (r *ChatRepository) GetRecentMessages(ctx context.Context, limit int, userI
 		messages = append(messages, m)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("chat history rows: %w", err)
+	}
+
 	// Chronological order
 	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
 		messages[i], messages[j] = messages[j], messages[i]

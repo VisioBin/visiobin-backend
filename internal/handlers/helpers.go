@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -83,6 +84,14 @@ func csvSafeCell(s string) string {
 		return "'" + s
 	}
 	return s
+}
+
+var uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// isUUIDFormat reports whether s looks like a canonical UUID. Used to
+// reject malformed IDs with 400 instead of a Postgres cast error (500).
+func isUUIDFormat(s string) bool {
+	return uuidRE.MatchString(s)
 }
 
 // clampFloat limits a value to the range [min, max]

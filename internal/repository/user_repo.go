@@ -127,6 +127,10 @@ func (r *UserRepository) GetOperators(ctx context.Context) ([]models.User, error
 		users = append(users, u)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list users rows: %w", err)
+	}
+
 	return users, nil
 }
 
@@ -154,6 +158,10 @@ func (r *UserRepository) GetAllFCMTokens(ctx context.Context) ([]string, error) 
 			continue
 		}
 		tokens = append(tokens, token)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("fcm tokens rows: %w", err)
 	}
 
 	return tokens, nil

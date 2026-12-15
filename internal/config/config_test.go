@@ -1,6 +1,26 @@
 package config
 
-import "testing"
+import (
+	"net/url"
+	"testing"
+)
+
+func TestBuildDatabaseURLRoundTripsSpecialChars(t *testing.T) {
+	raw := buildDatabaseURL("postgres", "p@ss/w:rd?x&y", "db.internal", "5432", "visiobin", "disable")
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", raw, err)
+	}
+	if pw, ok := u.User.Password(); !ok || pw != "p@ss/w:rd?x&y" {
+		t.Errorf("password round-trip = %q (ok=%v), want original", pw, ok)
+	}
+	if u.Host != "db.internal:5432" {
+		t.Errorf("host = %q, want db.internal:5432", u.Host)
+	}
+	if u.Path != "/visiobin" || u.Query().Get("sslmode") != "disable" {
+		t.Errorf("path/query = %q %q", u.Path, u.RawQuery)
+	}
+}
 
 func TestValidateDBPassword(t *testing.T) {
 	tests := []struct {

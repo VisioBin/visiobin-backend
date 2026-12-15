@@ -3,12 +3,14 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/ifauze/visiobin/internal/middleware"
 	"github.com/ifauze/visiobin/internal/models"
 	"github.com/ifauze/visiobin/internal/repository"
 	"github.com/ifauze/visiobin/internal/services"
+	"github.com/jackc/pgx/v5"
 )
 
 type ChatHandler struct {
@@ -44,6 +46,35 @@ func (h *ChatHandler) SendMessage(w http.ResponseWriter, r *http.Request) {
 			Success: false, Message: "Content is required",
 		})
 		return
+	}
+	if len([]rune(req.Content)) > 2000 {
+		writeJSON(w, http.StatusBadRequest, models.APIResponse{
+			Success: false, Message: "Content must be at most 2000 characters",
+		})
+		return
+	}
+
+	// A DM to a malformed/nonexistent recipient previously failed as a
+	// foreign-key 500; validate at the trust boundary instead.
+	if req.RecipientID != nil && *req.RecipientID != "" {
+		if !isUUIDFormat(*req.RecipientID) {
+			writeJSON(w, http.StatusBadRequest, models.APIResponse{
+				Success: false, Message: "recipient_id is invalid",
+			})
+			return
+		}
+		if _, err := h.userRepo.GetByID(r.Context(), *req.RecipientID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, repository.ErrNotFound) {
+				writeJSON(w, http.StatusBadRequest, models.APIResponse{
+					Success: false, Message: "recipient not found",
+				})
+				return
+			}
+			writeJSON(w, http.StatusInternalServerError, models.APIResponse{
+				Success: false, Message: "Failed to validate recipient",
+			})
+			return
+		}
 	}
 
 	// Get sender ID from claims

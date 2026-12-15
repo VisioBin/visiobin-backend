@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/ifauze/visiobin/internal/models"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,9 +26,20 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		ProcessingHistory: []models.ProcessingHistoryPoint{},
 	}
 
-	s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM bins").Scan(&summary.TotalBins)
-	s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM bins WHERE status = 'active'").Scan(&summary.ActiveBins)
-	s.pool.QueryRow(ctx, "SELECT COUNT(*) FROM alerts WHERE is_read = FALSE").Scan(&summary.UnreadAlerts)
+	// Every query error is fatal to the summary: returning a half-zero
+	// dashboard with 200 makes outages look like an empty system.
+	scan := func(query string, dest ...any) error {
+		return s.pool.QueryRow(ctx, query).Scan(dest...)
+	}
+	if err := scan("SELECT COUNT(*) FROM bins", &summary.TotalBins); err != nil {
+		return nil, fmt.Errorf("count bins: %w", err)
+	}
+	if err := scan("SELECT COUNT(*) FROM bins WHERE status = 'active'", &summary.ActiveBins); err != nil {
+		return nil, fmt.Errorf("count active bins: %w", err)
+	}
+	if err := scan("SELECT COUNT(*) FROM alerts WHERE is_read = FALSE", &summary.UnreadAlerts); err != nil {
+		return nil, fmt.Errorf("count unread alerts: %w", err)
+	}
 
 	// Bins near full (threshold > 80%)
 	const nearFullQuery = `
@@ -39,7 +51,9 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		) latest ON sr.bin_id = latest.bin_id AND sr.recorded_at = latest.max_time
 		WHERE sr.volume_organic_pct > 80 OR sr.volume_inorganic_pct > 80
 	`
-	s.pool.QueryRow(ctx, nearFullQuery).Scan(&summary.BinsNearFull)
+	if err := scan(nearFullQuery, &summary.BinsNearFull); err != nil {
+		return nil, fmt.Errorf("count bins near full: %w", err)
+	}
 
 	// Today's classification stats. "Today" is the operations day in
 	// Asia/Jakarta, matching the frontend daily grouping.
@@ -51,11 +65,13 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		FROM classification_logs
 		WHERE (classified_at AT TIME ZONE 'Asia/Jakarta')::date = (NOW() AT TIME ZONE 'Asia/Jakarta')::date
 	`
-	s.pool.QueryRow(ctx, statsQuery).Scan(
+	if err := scan(statsQuery,
 		&summary.TotalClassToday,
 		&summary.OrganicCountToday,
 		&summary.InorganicCountToday,
-	)
+	); err != nil {
+		return nil, fmt.Errorf("today classification stats: %w", err)
+	}
 
 	// Environmental Impact estimates based on CURRENT bin weights: only the
 	// latest reading per bin counts. Summing every reading would count the
@@ -70,7 +86,9 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 			ORDER BY bin_id, recorded_at DESC
 		) latest
 	`
-	s.pool.QueryRow(ctx, impactQuery).Scan(&summary.TotalCompost, &summary.TotalCO2)
+	if err := scan(impactQuery, &summary.TotalCompost, &summary.TotalCO2); err != nil {
+		return nil, fmt.Errorf("environmental impact: %w", err)
+	}
 
 	// Volume History (Last 24 Hours)
 	const volHistQuery = `
@@ -83,14 +101,19 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		ORDER BY date_trunc('hour', recorded_at)
 	`
 	volRows, err := s.pool.Query(ctx, volHistQuery)
-	if err == nil {
-		defer volRows.Close()
-		for volRows.Next() {
-			var p models.VolumeHistoryPoint
-			if err := volRows.Scan(&p.Hour, &p.Volume); err == nil {
-				summary.VolumeHistory = append(summary.VolumeHistory, p)
-			}
+	if err != nil {
+		return nil, fmt.Errorf("volume history: %w", err)
+	}
+	defer volRows.Close()
+	for volRows.Next() {
+		var p models.VolumeHistoryPoint
+		if err := volRows.Scan(&p.Hour, &p.Volume); err != nil {
+			return nil, fmt.Errorf("scan volume history: %w", err)
 		}
+		summary.VolumeHistory = append(summary.VolumeHistory, p)
+	}
+	if err := volRows.Err(); err != nil {
+		return nil, fmt.Errorf("volume history rows: %w", err)
 	}
 
 	// Daily Classification Stats (Last 7 Days, Asia/Jakarta day boundaries)
@@ -105,25 +128,32 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		ORDER BY date_trunc('day', classified_at AT TIME ZONE 'Asia/Jakarta')
 	`
 	dailyRows, err := s.pool.Query(ctx, dailyStatsQuery)
-	if err == nil {
-		defer dailyRows.Close()
-		for dailyRows.Next() {
-			var p models.DailyStatPoint
-			if err := dailyRows.Scan(&p.Day, &p.Organic, &p.Inorganic); err == nil {
-				summary.DailyStats = append(summary.DailyStats, p)
-			}
+	if err != nil {
+		return nil, fmt.Errorf("daily stats: %w", err)
+	}
+	defer dailyRows.Close()
+	for dailyRows.Next() {
+		var p models.DailyStatPoint
+		if err := dailyRows.Scan(&p.Day, &p.Organic, &p.Inorganic); err != nil {
+			return nil, fmt.Errorf("scan daily stats: %w", err)
 		}
+		summary.DailyStats = append(summary.DailyStats, p)
+	}
+	if err := dailyRows.Err(); err != nil {
+		return nil, fmt.Errorf("daily stats rows: %w", err)
 	}
 
 	// Overall Distribution: all-time counts. Using today's counts here
 	// mislabels a today-only snapshot as the overall distribution.
 	var totalOrganicAllTime, totalInorganicAllTime int
-	s.pool.QueryRow(ctx, `
+	if err := scan(`
 		SELECT
 			COUNT(*) FILTER (WHERE predicted_class = 'organic'),
 			COUNT(*) FILTER (WHERE predicted_class = 'inorganic')
 		FROM classification_logs
-	`).Scan(&totalOrganicAllTime, &totalInorganicAllTime)
+	`, &totalOrganicAllTime, &totalInorganicAllTime); err != nil {
+		return nil, fmt.Errorf("all-time distribution: %w", err)
+	}
 
 	summary.Distribution = []models.ClassificationDist{
 		{Name: "Organik", Value: totalOrganicAllTime, Color: "var(--brand-organic)"},
@@ -141,14 +171,19 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		ORDER BY date_trunc('hour', classified_at)
 	`
 	procRows, err := s.pool.Query(ctx, procHistQuery)
-	if err == nil {
-		defer procRows.Close()
-		for procRows.Next() {
-			var p models.ProcessingHistoryPoint
-			if err := procRows.Scan(&p.Hour, &p.Items); err == nil {
-				summary.ProcessingHistory = append(summary.ProcessingHistory, p)
-			}
+	if err != nil {
+		return nil, fmt.Errorf("processing history: %w", err)
+	}
+	defer procRows.Close()
+	for procRows.Next() {
+		var p models.ProcessingHistoryPoint
+		if err := procRows.Scan(&p.Hour, &p.Items); err != nil {
+			return nil, fmt.Errorf("scan processing history: %w", err)
 		}
+		summary.ProcessingHistory = append(summary.ProcessingHistory, p)
+	}
+	if err := procRows.Err(); err != nil {
+		return nil, fmt.Errorf("processing history rows: %w", err)
 	}
 
 	// Recent alerts
@@ -159,14 +194,19 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		ORDER BY a.created_at DESC LIMIT 5
 	`
 	alertRows, err := s.pool.Query(ctx, alertQuery)
-	if err == nil {
-		defer alertRows.Close()
-		for alertRows.Next() {
-			var a models.Alert
-			if err := alertRows.Scan(&a.ID, &a.BinID, &a.AlertType, &a.Message, &a.Severity, &a.IsRead, &a.CreatedAt, &a.BinName); err == nil {
-				summary.RecentAlerts = append(summary.RecentAlerts, a)
-			}
+	if err != nil {
+		return nil, fmt.Errorf("recent alerts: %w", err)
+	}
+	defer alertRows.Close()
+	for alertRows.Next() {
+		var a models.Alert
+		if err := alertRows.Scan(&a.ID, &a.BinID, &a.AlertType, &a.Message, &a.Severity, &a.IsRead, &a.CreatedAt, &a.BinName); err != nil {
+			return nil, fmt.Errorf("scan recent alert: %w", err)
 		}
+		summary.RecentAlerts = append(summary.RecentAlerts, a)
+	}
+	if err := alertRows.Err(); err != nil {
+		return nil, fmt.Errorf("recent alert rows: %w", err)
 	}
 
 	// Bin statuses with latest readings
@@ -181,18 +221,22 @@ func (s *DashboardService) GetSummary(ctx context.Context) (*models.DashboardSum
 		ORDER BY b.name
 	`
 	binRows, err := s.pool.Query(ctx, statusQuery)
-	if err == nil {
-		defer binRows.Close()
-		for binRows.Next() {
-			var bs models.BinStatusSummary
-			err := binRows.Scan(&bs.BinID, &bs.BinName, &bs.Status,
-				&bs.Location, &bs.Latitude, &bs.Longitude,
-				&bs.VolumeOrganicPct, &bs.VolumeInorganicPct, &bs.GasAmoniaPpm,
-				&bs.BatteryPct, &bs.WifiRssiDbm)
-			if err == nil {
-				summary.BinStatuses = append(summary.BinStatuses, bs)
-			}
+	if err != nil {
+		return nil, fmt.Errorf("bin statuses: %w", err)
+	}
+	defer binRows.Close()
+	for binRows.Next() {
+		var bs models.BinStatusSummary
+		if err := binRows.Scan(&bs.BinID, &bs.BinName, &bs.Status,
+			&bs.Location, &bs.Latitude, &bs.Longitude,
+			&bs.VolumeOrganicPct, &bs.VolumeInorganicPct, &bs.GasAmoniaPpm,
+			&bs.BatteryPct, &bs.WifiRssiDbm); err != nil {
+			return nil, fmt.Errorf("scan bin status: %w", err)
 		}
+		summary.BinStatuses = append(summary.BinStatuses, bs)
+	}
+	if err := binRows.Err(); err != nil {
+		return nil, fmt.Errorf("bin status rows: %w", err)
 	}
 
 	return summary, nil

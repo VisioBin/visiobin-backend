@@ -16,6 +16,15 @@ func NewMaintenanceRepository(pool *pgxpool.Pool) *MaintenanceRepository {
 	return &MaintenanceRepository{pool: pool}
 }
 
+func (r *MaintenanceRepository) BinExists(ctx context.Context, binID string) (bool, error) {
+	var exists bool
+	err := r.pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM bins WHERE id = $1)", binID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check bin exists: %w", err)
+	}
+	return exists, nil
+}
+
 func (r *MaintenanceRepository) Create(ctx context.Context, req *models.CreateMaintenanceLogRequest, userID string) (*models.MaintenanceLog, error) {
 	query := `
 		INSERT INTO maintenance_logs (bin_id, action_type, notes, performed_by)
@@ -90,6 +99,10 @@ func (r *MaintenanceRepository) GetAll(ctx context.Context, binID string, limit,
 			return nil, 0, fmt.Errorf("scan maintenance log: %w", err)
 		}
 		logs = append(logs, log)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("maintenance logs rows: %w", err)
 	}
 
 	return logs, total, nil

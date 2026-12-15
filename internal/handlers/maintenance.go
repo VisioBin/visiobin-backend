@@ -35,6 +35,31 @@ func (h *MaintenanceHandler) CreateLog(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if len([]rune(req.ActionType)) > 50 {
+		writeJSON(w, http.StatusBadRequest, models.APIResponse{
+			Success: false, Message: "action_type must be at most 50 characters",
+		})
+		return
+	}
+	if !isUUIDFormat(req.BinID) {
+		writeJSON(w, http.StatusBadRequest, models.APIResponse{
+			Success: false, Message: "bin_id is invalid",
+		})
+		return
+	}
+	exists, err := h.maintRepo.BinExists(r.Context(), req.BinID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, models.APIResponse{
+			Success: false, Message: "Failed to create maintenance log",
+		})
+		return
+	}
+	if !exists {
+		writeJSON(w, http.StatusBadRequest, models.APIResponse{
+			Success: false, Message: "bin_id not found",
+		})
+		return
+	}
 
 	// Get user ID from JWT claims (set by JWTAuth middleware)
 	var userID string

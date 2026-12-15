@@ -52,6 +52,10 @@ func (r *BinRepository) GetPaginated(ctx context.Context, limit, offset int) ([]
 		bins = append(bins, b)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list bins rows: %w", err)
+	}
+
 	return bins, total, nil
 }
 
@@ -205,6 +209,9 @@ func (r *BinRepository) GetSensorHistory(ctx context.Context, binID string, from
 			return nil, fmt.Errorf("scan sensor reading: %w", err)
 		}
 		readings = append(readings, sr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("sensor history rows: %w", err)
 	}
 
 	return readings, nil

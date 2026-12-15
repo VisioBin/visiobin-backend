@@ -246,6 +246,20 @@ func (s *NotificationService) NotifyGasAlert(
 	}
 }
 
+// truncateRunes shortens s to at most max runes, ending with "..." when
+// truncated. Byte slicing (s[:97]) could split a multi-byte rune and emit
+// invalid UTF-8 to FCM.
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max < 3 {
+		return string(r[:max])
+	}
+	return string(r[:max-3]) + "..."
+}
+
 // NotifyChatMessage mengirim notifikasi ketika ada pesan chat baru.
 func (s *NotificationService) NotifyChatMessage(
 	ctx context.Context,
@@ -254,10 +268,7 @@ func (s *NotificationService) NotifyChatMessage(
 	recipientID *string,
 ) {
 	title := fmt.Sprintf("💬 Pesan dari %s", senderName)
-	body := content
-	if len(body) > 100 {
-		body = body[:97] + "..."
-	}
+	body := truncateRunes(content, 100)
 
 	data := map[string]string{
 		"sender_name": senderName,

@@ -45,6 +45,36 @@ func NewBinHandler(
 	}
 }
 
+// validateBinFields checks column-sized/range constraints at the trust
+// boundary instead of letting the DB reject them as 500s.
+func validateBinFields(name, location string, latitude, longitude *float64) string {
+	if len([]rune(name)) > 100 {
+		return "name must be at most 100 characters"
+	}
+	if len([]rune(location)) > 255 {
+		return "location must be at most 255 characters"
+	}
+	if latitude != nil && (*latitude < -90 || *latitude > 90) {
+		return "latitude out of range"
+	}
+	if longitude != nil && (*longitude < -180 || *longitude > 180) {
+		return "longitude out of range"
+	}
+	return ""
+}
+
+func validateBinUpdateFields(req *models.UpdateBinRequest) string {
+	name := ""
+	if req.Name != nil {
+		name = *req.Name
+	}
+	location := ""
+	if req.Location != nil {
+		location = *req.Location
+	}
+	return validateBinFields(name, location, req.Latitude, req.Longitude)
+}
+
 // --- Bin Management ---
 
 // canExposeBinAPIKey reports whether the caller may see a bin's device
@@ -132,6 +162,12 @@ func (h *BinHandler) CreateBin(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if msg := validateBinFields(req.Name, req.Location, req.Latitude, req.Longitude); msg != "" {
+		writeJSON(w, http.StatusBadRequest, models.APIResponse{
+			Success: false, Message: msg,
+		})
+		return
+	}
 
 	if req.MaxVolumeCm <= 0 {
 		req.MaxVolumeCm = 50.0
@@ -157,6 +193,13 @@ func (h *BinHandler) UpdateBin(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, models.APIResponse{
 			Success: false, Message: "Invalid request body",
+		})
+		return
+	}
+
+	if msg := validateBinUpdateFields(&req); msg != "" {
+		writeJSON(w, http.StatusBadRequest, models.APIResponse{
+			Success: false, Message: msg,
 		})
 		return
 	}
@@ -234,6 +277,14 @@ func (h *BinHandler) IngestTelemetry(w http.ResponseWriter, r *http.Request) {
 	req.WeightOrganicKg = clampFloat(req.WeightOrganicKg, 0, 100)
 	req.WeightInorganicKg = clampFloat(req.WeightInorganicKg, 0, 100)
 	req.GasAmoniaPpm = clampFloat(req.GasAmoniaPpm, 0, 1000)
+	if req.BatteryPct != nil {
+		v := int(clampFloat(float64(*req.BatteryPct), 0, 100))
+		req.BatteryPct = &v
+	}
+	if req.WifiRssiDbm != nil {
+		v := int(clampFloat(float64(*req.WifiRssiDbm), -120, 0))
+		req.WifiRssiDbm = &v
+	}
 
 	reading, err := h.telemetryRepo.InsertReading(r.Context(), &req)
 	if err != nil {

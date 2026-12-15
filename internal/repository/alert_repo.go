@@ -72,6 +72,10 @@ func (r *AlertRepository) GetAll(ctx context.Context, limit, offset int, unreadO
 		alerts = append(alerts, a)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list alerts rows: %w", err)
+	}
+
 	return alerts, total, nil
 }
 
@@ -135,6 +139,10 @@ func (r *AlertRepository) GetRecent(ctx context.Context, limit int) ([]models.Al
 			return nil, err
 		}
 		alerts = append(alerts, a)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("recent alerts rows: %w", err)
 	}
 
 	return alerts, nil
