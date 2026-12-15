@@ -65,8 +65,8 @@ type TelemetryRequest struct {
 	WeightOrganicKg     float64 `json:"weight_organic_kg"`
 	WeightInorganicKg   float64 `json:"weight_inorganic_kg"`
 	GasAmoniaPpm        float64 `json:"gas_amonia_ppm"`
-	BatteryPct          int     `json:"battery_pct"`
-	WifiRssiDbm         int     `json:"wifi_rssi_dbm"`
+	BatteryPct          *int    `json:"battery_pct"`
+	WifiRssiDbm         *int    `json:"wifi_rssi_dbm"`
 	// Short names (dari ESP32 firmware: dist_org, dist_inorg, gas_ppm)
 	DistOrgShort     float64 `json:"dist_org"`
 	DistInorgShort   float64 `json:"dist_inorg"`
