@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -43,6 +44,19 @@ func Load() (*Config, error) {
 		)
 	}
 
+	// Reject well-known placeholder DB passwords (docker-compose examples
+	// ship "postgres"). The password is read from the final DATABASE_URL
+	// so both direct env and compose-constructed URLs are covered.
+	dbPassword := os.Getenv("DB_PASSWORD")
+	if parsed, err := url.Parse(databaseURL); err == nil && parsed.User != nil {
+		if pw, ok := parsed.User.Password(); ok {
+			dbPassword = pw
+		}
+	}
+	if err := validateDBPassword(dbPassword); err != nil {
+		return nil, err
+	}
+
 	jwtExpiry, err := strconv.Atoi(requireEnv("JWT_EXPIRY_HOURS"))
 	if err != nil {
 		jwtExpiry = 24
@@ -59,8 +73,6 @@ func Load() (*Config, error) {
 		AllowedOrigins: splitEnvList(requireEnv("ALLOWED_ORIGINS")),
 	}
 
-	// shortcut: DB_PASSWORD placeholder (e.g. "postgres" from compose examples)
-	// is not rejected here; upgrade when the deployment stops using example defaults.
 	if err := validateSecretValue("JWT_SECRET", conf.JWTSecret); err != nil {
 		return nil, err
 	}
@@ -69,6 +81,24 @@ func Load() (*Config, error) {
 	}
 
 	return conf, nil
+}
+
+// validateDBPassword rejects well-known placeholder database passwords.
+// An empty value means no password auth is configured (e.g. a URL without
+// userinfo) and is allowed; strength beyond the denylist is the operator's
+// choice.
+func validateDBPassword(password string) error {
+	if password == "" {
+		return nil
+	}
+	switch strings.ToLower(password) {
+	case "postgres", "password", "passwd", "changeme", "change-me", "your_password":
+		return fmt.Errorf("DB_PASSWORD is a known placeholder; set a strong unique password")
+	}
+	if strings.Contains(strings.ToLower(password), "change_me") {
+		return fmt.Errorf("DB_PASSWORD contains a placeholder marker; set a strong unique password")
+	}
+	return nil
 }
 
 // validateSecretValue rejects empty, known-placeholder, and short secrets so

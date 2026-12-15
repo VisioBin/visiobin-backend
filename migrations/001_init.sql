@@ -88,17 +88,12 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 -- ============================================
--- SEED DATA: Default Admin & Sample Bin
+-- SEED DATA: Sample Bin
 -- ============================================
--- Password: Admin123 (bcrypt hash, cost=10)
-INSERT INTO users (username, email, password_hash, full_name, role)
-VALUES (
-    'admin',
-    'admin@visiobin.local',
-    '$2a$10$VkqLU/2DwLcMGLXuHsJ/tO2tWNs.hClcs2ssuuHBkb6Es9LsCWqYS',
-    'Administrator',
-    'admin'
-) ON CONFLICT (username) DO NOTHING;
+-- Admin account is created at startup by EnsureBootstrapAdmin
+-- (internal/database/bootstrap_admin.go) from ADMIN_BOOTSTRAP_PASSWORD
+-- or a generated one-time password logged on first boot. Existing
+-- databases keep the admin seeded by earlier schema versions.
 
   INSERT INTO bins (name, location, latitude, longitude, max_volume_cm, max_weight_kg, status)
   SELECT 'VisioBin Utama Gedung Q', 'Gedung Q JTIK PNJ', -6.372212073791622, 106.82405843064423, 50.0, 20.0, 'active'

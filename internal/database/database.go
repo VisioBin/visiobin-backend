@@ -52,6 +52,11 @@ func Connect(databaseURL string) (*DB, error) {
 		return nil, fmt.Errorf("run migrations: %w", err)
 	}
 
+	if err := db.EnsureBootstrapAdmin(context.Background()); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("bootstrap admin: %w", err)
+	}
+
 	return db, nil
 }
 
