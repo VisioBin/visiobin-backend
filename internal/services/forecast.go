@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -93,38 +94,56 @@ func (s *ForecastService) EstimateTimeFull(ctx context.Context, binID string) (*
 	return result, nil
 }
 
+const (
+	fillRateBucket = 10 * time.Minute
+	// Buckets with fewer readings cannot outvote a single load cell spike.
+	minBucketReadings = 3
+	// A larger drop between buckets means the compartment was emptied.
+	emptiedDropPct = 5.0
+	// Longer gaps mean the unit was off, so they count as neither fill nor time.
+	maxBucketGap = 2 * fillRateBucket
+)
+
+// calculateFillRate returns the net fill in percent per hour of operation.
+// Load cells jitter and spike, so it compares 10-minute medians and lets small
+// ups and downs cancel out. Readings must be sorted by time.
 func (s *ForecastService) calculateFillRate(readings []models.SensorReading, getVolume func(models.SensorReading) *float64) float64 {
-	var totalIncrease float64
-	var totalHours float64
+	var netIncrease, totalHours, prevVol float64
+	var prevStart, start time.Time
+	var bucket []float64
 
-	for i := 1; i < len(readings); i++ {
-		prevVol := getVolume(readings[i-1])
-		currVol := getVolume(readings[i])
-
-		if prevVol == nil || currVol == nil {
-			continue
+	closeBucket := func() {
+		if len(bucket) < minBucketReadings {
+			return
 		}
-
-		diff := *currVol - *prevVol
-		hoursDiff := readings[i].RecordedAt.Sub(readings[i-1].RecordedAt).Hours()
-
-		if hoursDiff <= 0 {
-			continue
+		sort.Float64s(bucket)
+		vol := bucket[len(bucket)/2]
+		if gap := start.Sub(prevStart); !prevStart.IsZero() && gap <= maxBucketGap {
+			totalHours += gap.Hours()
+			if diff := vol - prevVol; diff > -emptiedDropPct {
+				netIncrease += diff
+			}
 		}
-
-		// Filter anomalies and only count positive fill
-		if diff > 0 && diff < 30 {
-			totalIncrease += diff
-			totalHours += hoursDiff
-		}
+		prevStart, prevVol = start, vol
 	}
 
-	if totalHours == 0 {
+	for _, r := range readings {
+		vol := getVolume(r)
+		if vol == nil {
+			continue
+		}
+		if t := r.RecordedAt.Truncate(fillRateBucket); !t.Equal(start) {
+			closeBucket()
+			start, bucket = t, bucket[:0]
+		}
+		bucket = append(bucket, *vol)
+	}
+	closeBucket()
+
+	if totalHours == 0 || netIncrease <= 0 {
 		return 0
 	}
-
-	rate := totalIncrease / totalHours
-	return math.Round(rate*100) / 100
+	return math.Round(netIncrease/totalHours*100) / 100
 }
 
 func (s *ForecastService) CheckThresholds(ctx context.Context, reading *models.SensorReading, alertRepo *repository.AlertRepository) {
